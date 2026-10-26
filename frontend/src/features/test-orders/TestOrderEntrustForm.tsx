@@ -61,8 +61,8 @@ export function TestOrderEntrustForm({
     return form.handleSubmit((values) => submit(values, action))
   }
 
-  function applyClientCustomerSearch(value: string) {
-    const customer = customerForSearchValue(customers, value)
+  function applyClientCustomerSearch(value: string, selectedCustomer?: Customer) {
+    const customer = selectedCustomer ?? customerForSearchValue(customers, value)
     const originalCustomerId = order.client_customer_id
     const isOriginalCustomer = customer !== null
       && (originalCustomerId !== null && originalCustomerId !== undefined
@@ -239,7 +239,7 @@ function PartyRows({
   prefix: 'client' | 'manufacturer' | 'maker'
   title: string
   customers?: Customer[]
-  onCompanySearch?: (value: string) => void
+  onCompanySearch?: (value: string, customer?: Customer) => void
 }) {
   const compact = useContext(EntrustOrderCompactContext)
   const companyValue = String(form.watch(`${prefix}_company`) ?? '')

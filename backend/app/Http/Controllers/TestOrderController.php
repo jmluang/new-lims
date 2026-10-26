@@ -280,6 +280,37 @@ class TestOrderController extends Controller
         ]);
     }
 
+    public function customerOptions(Request $request): JsonResponse
+    {
+        $this->authorizeFormOptions($request);
+        $data = $request->validate([
+            'search' => ['nullable', 'string', 'max:255'],
+            'limit' => ['sometimes', 'integer', 'min:1', 'max:100'],
+        ]);
+        $search = trim($data['search'] ?? '');
+        $limit = (int) ($data['limit'] ?? 20);
+        $customers = Customer::query()
+            ->with('contacts')
+            ->where('status', 'active')
+            ->when($search !== '', function (Builder $query) use ($search): void {
+                $query->where(function (Builder $query) use ($search): void {
+                    $query->where('name', 'like', "%{$search}%")
+                        ->orWhere('credit_code', 'like', "%{$search}%")
+                        ->orWhere('phone', 'like', "%{$search}%");
+                });
+            })
+            ->orderBy('id')
+            ->limit($limit + 1)
+            ->get();
+
+        return response()->json([
+            'data' => $customers->take($limit)
+                ->map(fn (Customer $customer): array => $this->serializeFormCustomer($customer))
+                ->values(),
+            'meta' => ['has_more' => $customers->count() > $limit],
+        ]);
+    }
+
     private function filteredQuery(Request $request): Builder
     {
         return TestOrder::query()

@@ -53,6 +53,8 @@ export function TestOrderForm({
   const sampleRows = useFieldArray({ control: form.control, name: 'samples' })
   const watchedStandards = useWatch({ control: form.control, name: 'standards' })
   const [sameAsClient, setSameAsClient] = useState({ manufacturer: false, maker: false })
+  const [pickedCustomers, setPickedCustomers] = useState<Customer[]>([])
+  const customerOptions = [...new Map([...customers, ...pickedCustomers].map((customer) => [customer.id, customer])).values()]
   const clientCustomerId = useWatch({ control: form.control, name: 'client_customer_id' })
   const clientCompany = useWatch({ control: form.control, name: 'client_company' })
   const clientAddress = useWatch({ control: form.control, name: 'client_address' })
@@ -95,11 +97,12 @@ export function TestOrderForm({
   }
 
   function applyCustomer(prefix: PartyPrefix, customerId: string) {
-    setCustomerSnapshot(prefix, customers.find((item) => String(item.id) === customerId) ?? null)
+    setCustomerSnapshot(prefix, customerOptions.find((item) => String(item.id) === customerId) ?? null)
   }
 
-  function applyCustomerSearch(prefix: PartyPrefix, value: string) {
-    setCustomerSnapshot(prefix, customerForSearchValue(customers, value), value)
+  function applyCustomerSearch(prefix: PartyPrefix, value: string, customer?: Customer) {
+    if (customer) setPickedCustomers((current) => [...current.filter((item) => item.id !== customer.id), customer])
+    setCustomerSnapshot(prefix, customer ?? customerForSearchValue(customerOptions, value), value)
   }
 
   function applyContact(prefix: PartyPrefix, contact: { name: string; phone?: string | null; email?: string | null }) {
@@ -169,7 +172,7 @@ export function TestOrderForm({
             prefix="client"
             title="Client"
             form={form}
-            customers={customers}
+            customers={customerOptions}
             onPick={applyCustomer}
             onCompanySearch={applyCustomerSearch}
             onContactPick={applyContact}
@@ -179,7 +182,7 @@ export function TestOrderForm({
             prefix="manufacturer"
             title="Manufacturer"
             form={form}
-            customers={customers}
+            customers={customerOptions}
             onPick={applyCustomer}
             onCompanySearch={applyCustomerSearch}
             onContactPick={applyContact}
@@ -190,7 +193,7 @@ export function TestOrderForm({
             prefix="maker"
             title="Maker"
             form={form}
-            customers={customers}
+            customers={customerOptions}
             onPick={applyCustomer}
             onCompanySearch={applyCustomerSearch}
             onContactPick={applyContact}
@@ -452,7 +455,7 @@ function PartyFields({
   form: UseFormReturn<TestOrderFormValues>
   customers: Customer[]
   onPick: (prefix: 'client' | 'manufacturer' | 'maker', customerId: string) => void
-  onCompanySearch: (prefix: 'client' | 'manufacturer' | 'maker', value: string) => void
+  onCompanySearch: (prefix: 'client' | 'manufacturer' | 'maker', value: string, customer?: Customer) => void
   onContactPick: (prefix: 'client' | 'manufacturer' | 'maker', contact: { name: string; phone?: string | null; email?: string | null }) => void
   required?: boolean
   sameAsClient?: boolean
@@ -493,7 +496,7 @@ function PartyFields({
           value={companyValue ?? ''}
           customers={customers}
           disabled={synced}
-          onChange={(value) => onCompanySearch(prefix, value)}
+          onChange={(value, customer) => onCompanySearch(prefix, value, customer)}
         />
         {required && form.formState.errors.client_company ? <span className="mt-1 block text-xs text-red-600">{form.formState.errors.client_company.message}</span> : null}
       </Field>

@@ -241,6 +241,66 @@ class TestOrderApiTest extends TestCase
             ->assertJsonPath('data.standards.0.id', $standard->id);
     }
 
+    public function test_customer_search_finds_matches_beyond_initial_form_options_with_snapshot_contacts(): void
+    {
+        $manager = $this->userWithPermissions(['test_orders.create']);
+        for ($index = 0; $index < 105; $index++) {
+            Customer::query()->create(['name' => "初始客户 {$index}", 'status' => 'active']);
+        }
+        $customer = Customer::query()->create([
+            'name' => '后页星河客户', 'credit_code' => 'UNSEEN-CREDIT', 'phone' => '0760-98765432',
+            'address' => '远端客户地址', 'email' => 'company@example.test', 'status' => 'active',
+        ]);
+        Customer::query()->create(['name' => '后页星河客户已停用', 'credit_code' => 'UNSEEN-CREDIT', 'status' => 'disabled']);
+        CustomerContact::query()->create([
+            'customer_id' => $customer->id, 'name' => '远端默认联系人', 'phone' => '13900001234',
+            'is_default' => true, 'status' => 'active',
+        ]);
+        CustomerContact::query()->create([
+            'customer_id' => $customer->id, 'name' => '已停用联系人', 'status' => 'disabled',
+        ]);
+
+        $this->getJsonAs($manager, '/api/test-orders/form-options?limit=100')
+            ->assertJsonCount(100, 'data.customers')
+            ->assertJsonMissing(['name' => $customer->name]);
+        foreach ([' 后页星河 ', 'UNSEEN-CREDIT', '98765432'] as $search) {
+            $this->getJsonAs($manager, '/api/test-orders/customer-options?'.http_build_query(['search' => $search]))
+                ->assertOk()
+                ->assertJsonCount(1, 'data')
+                ->assertJsonPath('data.0.id', $customer->id)
+                ->assertJsonPath('data.0.address', '远端客户地址')
+                ->assertJsonPath('data.0.default_contact.name', '远端默认联系人')
+                ->assertJsonCount(1, 'data.0.contacts')
+                ->assertJsonPath('meta.has_more', false);
+        }
+    }
+
+    public function test_customer_search_uses_order_create_or_update_permissions_not_customer_directory_access(): void
+    {
+        $this->getJson('/api/test-orders/customer-options?search=客户')->assertUnauthorized();
+        $reader = $this->userWithPermissions(['test_orders.read', 'customers.read']);
+        $this->getJsonAs($reader, '/api/test-orders/customer-options?search=客户')->assertForbidden();
+        $editor = $this->userWithPermissions(['test_orders.update']);
+        $this->getJsonAs($editor, '/api/customers')->assertForbidden();
+        $this->getJsonAs($editor, '/api/test-orders/customer-options?search=客户')->assertOk();
+    }
+
+    public function test_customer_search_limits_results_and_validates_parameters(): void
+    {
+        $manager = $this->userWithPermissions(['test_orders.create']);
+        for ($index = 0; $index < 23; $index++) {
+            Customer::query()->create(['name' => "匹配客户 {$index}", 'status' => 'active']);
+        }
+        $this->getJsonAs($manager, '/api/test-orders/customer-options?search=匹配客户')
+            ->assertOk()->assertJsonCount(20, 'data')->assertJsonPath('meta.has_more', true);
+        $this->getJsonAs($manager, '/api/test-orders/customer-options?search=不存在')
+            ->assertOk()->assertJsonCount(0, 'data')->assertJsonPath('meta.has_more', false);
+        foreach ([['limit' => 0], ['limit' => 101], ['search' => ['invalid']]] as $params) {
+            $this->getJsonAs($manager, '/api/test-orders/customer-options?'.http_build_query($params))
+                ->assertUnprocessable();
+        }
+    }
+
     private function payload(Customer $customer, Standard $standard): array
     {
         return [

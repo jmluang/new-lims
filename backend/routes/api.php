@@ -163,6 +163,7 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::get('/lm79-reports/{report}/media/{media}/download', [Lm79ReportController::class, 'media']);
         Route::apiResource('/lm79-reports', Lm79ReportController::class)->parameters(['lm79-reports' => 'report']);
         Route::get('/test-orders/form-options', [TestOrderController::class, 'formOptions']);
+        Route::get('/test-orders/customer-options', [TestOrderController::class, 'customerOptions']);
         Route::get('/test-orders/message-recipients', [TestOrderMessageController::class, 'recipients']);
         Route::post('/test-orders/{testOrder}/messages', [TestOrderMessageController::class, 'store']);
         Route::get('/test-orders/{testOrder}/entrust-order.pdf', [TestOrderEntrustOrderController::class, 'show']);
