@@ -6,8 +6,9 @@ import { Button, ErrorNotice, Field } from '../system/shared'
 import { inputClass } from '../system/utils'
 
 type SamplePhoto = {
-  file: File
+  id: string | null
   preview: string
+  uploading: boolean
 }
 
 type SampleRow = {
@@ -73,7 +74,9 @@ export function PublicTestOrderSubmissionPage() {
         form.append(`samples[${index}][input_voltage]`, sample.input_voltage)
         form.append(`samples[${index}][power]`, sample.power)
         sample.photos.forEach((photo, photoIndex) => {
-          form.append(`samples[${index}][photos][${photoIndex}]`, photo.file)
+          if (photo.id) {
+            form.append(`samples[${index}][photo_ids][${photoIndex}]`, photo.id)
+          }
         })
       })
       const response = await api.post<{ data: SubmissionResult }>('/api/public/test-order-submissions', form)
@@ -87,29 +90,66 @@ export function PublicTestOrderSubmissionPage() {
     setSamples((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row)))
   }
 
-  function addSamplePhotos(index: number, files: File[]) {
-    const accepted: SamplePhoto[] = []
+  async function addSamplePhotos(index: number, files: File[]) {
+    const currentCount = samples[index]?.photos.length ?? 0
+    const accepted: Array<{ file: File; preview: string }> = []
     let error = ''
-    setSamples((current) => current.map((row, rowIndex) => {
-      if (rowIndex !== index) {
-        return row
+    files.forEach((file) => {
+      if (currentCount + accepted.length >= maxSamplePhotos) {
+        error = '每个样品最多 10 张照片'
+        return
       }
-      const remaining = maxSamplePhotos - row.photos.length
-      files.forEach((file) => {
-        if (accepted.length >= remaining) {
-          error = '每个样品最多 10 张照片'
-          return
-        }
-        if (file.size > maxSamplePhotoBytes) {
-          error = '每张照片不能超过 10MB'
-          return
-        }
-        accepted.push({ file, preview: URL.createObjectURL(file) })
-      })
-
-      return { ...row, photos: [...row.photos, ...accepted] }
-    }))
+      if (file.size > maxSamplePhotoBytes) {
+        error = '每张照片不能超过 10MB'
+        return
+      }
+      accepted.push({ file, preview: URL.createObjectURL(file) })
+    })
     setPhotoError(error)
+    if (accepted.length === 0) {
+      return
+    }
+    setSamples((current) => current.map((row, rowIndex) => (
+      rowIndex === index
+        ? { ...row, photos: [...row.photos, ...accepted.map(({ preview }) => ({ id: null, preview, uploading: true }))] }
+        : row
+    )))
+    await Promise.all(accepted.map(async ({ file, preview }) => {
+      const form = new FormData()
+      form.append('photo', file)
+      try {
+        const response = await api.post<{ data: { id: string } }>('/api/public/test-order-submissions/photos', form)
+        const id = response.data.data.id
+        let attached = false
+        setSamples((current) => current.map((row) => ({
+          ...row,
+          photos: row.photos.map((photo) => {
+            if (photo.preview !== preview) {
+              return photo
+            }
+            attached = true
+            return { ...photo, id, uploading: false }
+          }),
+        })))
+        if (!attached) {
+          await api.delete(`/api/public/test-order-submissions/photos/${id}`)
+        }
+      } catch {
+        setPhotoError('照片上传失败，请重试')
+        setSamples((current) => current.map((row) => ({
+          ...row,
+          photos: row.photos.filter((photo) => photo.preview !== preview),
+        })))
+        URL.revokeObjectURL(preview)
+      }
+    }))
+  }
+
+  function discardPhoto(photo: SamplePhoto) {
+    URL.revokeObjectURL(photo.preview)
+    if (photo.id) {
+      void api.delete(`/api/public/test-order-submissions/photos/${photo.id}`)
+    }
   }
 
   function removeSamplePhoto(index: number, photoIndex: number) {
@@ -119,10 +159,21 @@ export function PublicTestOrderSubmissionPage() {
       }
       const removed = row.photos[photoIndex]
       if (removed) {
-        URL.revokeObjectURL(removed.preview)
+        discardPhoto(removed)
       }
 
       return { ...row, photos: row.photos.filter((_, currentIndex) => currentIndex !== photoIndex) }
+    }))
+  }
+
+  function removeSample(index: number) {
+    setSamples((current) => current.filter((row, rowIndex) => {
+      if (rowIndex === index) {
+        row.photos.forEach(discardPhoto)
+        return false
+      }
+
+      return true
     }))
   }
 
@@ -167,7 +218,12 @@ export function PublicTestOrderSubmissionPage() {
             setSignatureError('请签字确认')
             return
           }
+          if (samples.some((sample) => sample.photos.some((photo) => photo.uploading))) {
+            setPhotoError('照片还在上传，请稍候')
+            return
+          }
           setSignatureError('')
+          setPhotoError('')
           submit.mutate()
         }}
       >
@@ -217,7 +273,7 @@ export function PublicTestOrderSubmissionPage() {
               <article className="rounded-lg border border-slate-200 bg-slate-50/70 p-3" key={index}>
                 <div className="mb-2 flex items-center justify-between gap-3">
                   <h3 className="text-sm font-semibold text-slate-900">样品 #{index + 1}</h3>
-                  <Button className="h-8 px-2.5" variant="ghost" onClick={() => setSamples((current) => current.filter((_, rowIndex) => rowIndex !== index))} disabled={samples.length === 1}>
+                  <Button className="h-8 px-2.5" variant="ghost" onClick={() => removeSample(index)} disabled={samples.length === 1}>
                     <Trash2 className="size-4" aria-hidden="true" />
                     删除
                   </Button>
@@ -263,6 +319,7 @@ export function PublicTestOrderSubmissionPage() {
                           {sample.photos.map((photo, photoIndex) => (
                             <div className="relative" key={photo.preview}>
                               <img alt={`样品 ${index + 1} 照片 ${photoIndex + 1}`} className="h-12 w-12 rounded object-cover" src={photo.preview} />
+                              {photo.uploading ? <span className="absolute inset-0 flex items-center justify-center rounded bg-white/70 text-[10px] text-slate-600">上传中</span> : null}
                               <button className="absolute -right-1 -top-1 rounded bg-white px-1 text-[10px] text-slate-500 shadow" type="button" onClick={() => removeSamplePhoto(index, photoIndex)}>移除</button>
                             </div>
                           ))}

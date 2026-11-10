@@ -3,6 +3,7 @@
 namespace Tests\Feature\TestOrders;
 
 use App\Models\Customer;
+use App\Models\PublicSubmissionPhotoUpload;
 use App\Models\PublicTestOrderSubmission;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -337,13 +338,19 @@ class PublicTestOrderSubmissionTest extends TestCase
     public function test_submission_keeps_manufacturer_signature_and_sample_photo_for_review_and_acceptance(): void
     {
         Storage::fake('local');
+        $photoId = $this->post('/api/public/test-order-submissions/photos', [
+            'photo' => UploadedFile::fake()->image('lamp.jpg'),
+        ], ['Accept' => 'application/json'])
+            ->assertCreated()
+            ->assertJsonMissingPath('data.path')
+            ->json('data.id');
         $response = $this->post('/api/public/test-order-submissions', [
             ...$this->payload([
                 'manufacturer_company' => '星河制造',
                 'manufacturer_address' => '中山市古镇镇制造路 9 号',
                 'samples' => [[
                     'sample_name' => '路灯',
-                    'photos' => [UploadedFile::fake()->image('lamp.jpg')],
+                    'photo_ids' => [$photoId],
                 ]],
             ]),
             'confirmation_signature' => UploadedFile::fake()->image('signature.png'),
@@ -377,28 +384,63 @@ class PublicTestOrderSubmissionTest extends TestCase
         ]);
     }
 
-    public function test_sample_photos_reject_more_than_ten_or_larger_than_ten_megabytes(): void
+    public function test_sample_photos_upload_immediately_and_unsubmitted_files_are_pruned(): void
     {
-        $this->post('/api/public/test-order-submissions', $this->payload([
-            'samples' => [[
-                'sample_name' => '路灯',
-                'photos' => array_map(
-                    fn (int $index) => UploadedFile::fake()->image("lamp-{$index}.jpg"),
-                    range(1, 11),
-                ),
-            ]],
-        ]), ['Accept' => 'application/json'])
+        Storage::fake('local');
+        $this->post('/api/public/test-order-submissions/photos', [
+            'photo' => UploadedFile::fake()->image('big.jpg')->size(10241),
+        ], ['Accept' => 'application/json'])
             ->assertUnprocessable()
-            ->assertJsonValidationErrors('samples.0.photos');
+            ->assertJsonValidationErrors('photo');
 
+        $photoIds = [];
+        foreach (range(1, 11) as $index) {
+            $photoIds[] = $this->post('/api/public/test-order-submissions/photos', [
+                'photo' => UploadedFile::fake()->image("lamp-{$index}.jpg"),
+            ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
+        }
         $this->post('/api/public/test-order-submissions', $this->payload([
             'samples' => [[
                 'sample_name' => '路灯',
-                'photos' => [UploadedFile::fake()->image('big.jpg')->size(10241)],
+                'photo_ids' => $photoIds,
             ]],
         ]), ['Accept' => 'application/json'])
             ->assertUnprocessable()
-            ->assertJsonValidationErrors('samples.0.photos.0');
+            ->assertJsonValidationErrors('samples.0.photo_ids');
+
+        $abandoned = PublicSubmissionPhotoUpload::query()->findOrFail($photoIds[10]);
+        $abandoned->update(['expires_at' => now()->subMinute()]);
+        $this->artisan('public-submissions:prune-photo-uploads')
+            ->assertSuccessful();
+        Storage::disk('local')->assertMissing($abandoned->path);
+        $this->assertDatabaseMissing('public_submission_photo_uploads', ['id' => $abandoned->id]);
+        $this->assertDatabaseHas('public_submission_photo_uploads', [
+            'id' => $photoIds[0],
+            'claimed_at' => null,
+        ]);
+    }
+
+    public function test_public_photo_upload_rejects_scripts_and_strips_appended_payloads(): void
+    {
+        Storage::fake('local');
+        $this->post('/api/public/test-order-submissions/photos', [
+            'photo' => UploadedFile::fake()->createWithContent('shell.php', "<?php echo 'owned';"),
+        ], ['Accept' => 'application/json'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('photo');
+
+        $image = UploadedFile::fake()->image('lamp.jpg');
+        $polyglot = file_get_contents($image->getRealPath())."\n<?php echo 'owned';";
+        $photoId = $this->post('/api/public/test-order-submissions/photos', [
+            'photo' => UploadedFile::fake()->createWithContent('lamp.jpg', $polyglot),
+        ], ['Accept' => 'application/json'])
+            ->assertCreated()
+            ->json('data.id');
+        $stored = Storage::disk('local')->get(PublicSubmissionPhotoUpload::query()->findOrFail($photoId)->path);
+
+        $this->assertIsString($stored);
+        $this->assertStringNotContainsString('<?php', $stored);
+        $this->assertNotFalse(@imagecreatefromstring($stored));
     }
 
     private function customer(): Customer
