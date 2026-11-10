@@ -1,9 +1,14 @@
 import { useMutation } from '@tanstack/react-query'
-import { CheckCircle2, Loader2, Plus, Send, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { Camera, CheckCircle2, Loader2, Plus, Send, Trash2 } from 'lucide-react'
+import { useRef, useState, type PointerEvent } from 'react'
 import { api } from '../../lib/api'
 import { Button, ErrorNotice, Field } from '../system/shared'
 import { inputClass } from '../system/utils'
+
+type SamplePhoto = {
+  file: File
+  preview: string
+}
 
 type SampleRow = {
   sample_name: string
@@ -11,6 +16,7 @@ type SampleRow = {
   model: string
   input_voltage: string
   power: string
+  photos: SamplePhoto[]
 }
 
 type SubmissionResult = {
@@ -27,27 +33,50 @@ const emptySample: SampleRow = {
   model: '',
   input_voltage: '',
   power: '',
+  photos: [],
 }
+
+const maxSamplePhotos = 10
+const maxSamplePhotoBytes = 10 * 1024 * 1024
 
 const compactInputClass = inputClass.replace('h-9', 'h-8').replace('text-sm', 'text-sm')
 
 export function PublicTestOrderSubmissionPage() {
   const [clientCompany, setClientCompany] = useState('')
   const [clientAddress, setClientAddress] = useState('')
+  const [manufacturerCompany, setManufacturerCompany] = useState('')
+  const [manufacturerAddress, setManufacturerAddress] = useState('')
   const [clientPhone, setClientPhone] = useState('')
   const [clientContact, setClientContact] = useState('')
+  const [signature, setSignature] = useState<Blob | null>(null)
+  const [signatureError, setSignatureError] = useState('')
+  const [photoError, setPhotoError] = useState('')
   const [samples, setSamples] = useState<SampleRow[]>([{ ...emptySample }])
   const [result, setResult] = useState<SubmissionResult | null>(null)
 
   const submit = useMutation({
     mutationFn: async () => {
-      const response = await api.post<{ data: SubmissionResult }>('/api/public/test-order-submissions', {
-        client_company: clientCompany,
-        client_address: clientAddress,
-        client_contact: clientContact,
-        client_phone: clientPhone,
-        samples: samples.map((sample) => ({ ...sample })),
+      const form = new FormData()
+      form.append('client_company', clientCompany)
+      form.append('client_address', clientAddress)
+      form.append('manufacturer_company', manufacturerCompany)
+      form.append('manufacturer_address', manufacturerAddress)
+      form.append('client_contact', clientContact)
+      form.append('client_phone', clientPhone)
+      if (signature) {
+        form.append('confirmation_signature', signature, 'signature.png')
+      }
+      samples.forEach((sample, index) => {
+        form.append(`samples[${index}][sample_name]`, sample.sample_name)
+        form.append(`samples[${index}][specification]`, sample.specification)
+        form.append(`samples[${index}][model]`, sample.model)
+        form.append(`samples[${index}][input_voltage]`, sample.input_voltage)
+        form.append(`samples[${index}][power]`, sample.power)
+        sample.photos.forEach((photo, photoIndex) => {
+          form.append(`samples[${index}][photos][${photoIndex}]`, photo.file)
+        })
       })
+      const response = await api.post<{ data: SubmissionResult }>('/api/public/test-order-submissions', form)
 
       return response.data.data
     },
@@ -56,6 +85,45 @@ export function PublicTestOrderSubmissionPage() {
 
   function updateSample(index: number, patch: Partial<SampleRow>) {
     setSamples((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row)))
+  }
+
+  function addSamplePhotos(index: number, files: File[]) {
+    const accepted: SamplePhoto[] = []
+    let error = ''
+    setSamples((current) => current.map((row, rowIndex) => {
+      if (rowIndex !== index) {
+        return row
+      }
+      const remaining = maxSamplePhotos - row.photos.length
+      files.forEach((file) => {
+        if (accepted.length >= remaining) {
+          error = '每个样品最多 10 张照片'
+          return
+        }
+        if (file.size > maxSamplePhotoBytes) {
+          error = '每张照片不能超过 10MB'
+          return
+        }
+        accepted.push({ file, preview: URL.createObjectURL(file) })
+      })
+
+      return { ...row, photos: [...row.photos, ...accepted] }
+    }))
+    setPhotoError(error)
+  }
+
+  function removeSamplePhoto(index: number, photoIndex: number) {
+    setSamples((current) => current.map((row, rowIndex) => {
+      if (rowIndex !== index) {
+        return row
+      }
+      const removed = row.photos[photoIndex]
+      if (removed) {
+        URL.revokeObjectURL(removed.preview)
+      }
+
+      return { ...row, photos: row.photos.filter((_, currentIndex) => currentIndex !== photoIndex) }
+    }))
   }
 
   if (result) {
@@ -95,6 +163,11 @@ export function PublicTestOrderSubmissionPage() {
         className="mx-auto max-w-3xl space-y-3"
         onSubmit={(event) => {
           event.preventDefault()
+          if (!signature) {
+            setSignatureError('请签字确认')
+            return
+          }
+          setSignatureError('')
           submit.mutate()
         }}
       >
@@ -118,6 +191,12 @@ export function PublicTestOrderSubmissionPage() {
             </Field>
             <Field label="公司地址">
               <input className={compactInputClass} value={clientAddress} onChange={(event) => setClientAddress(event.target.value)} />
+            </Field>
+            <Field label="制造商名称">
+              <input className={compactInputClass} value={manufacturerCompany} onChange={(event) => setManufacturerCompany(event.target.value)} />
+            </Field>
+            <Field label="制造商地址">
+              <input className={compactInputClass} value={manufacturerAddress} onChange={(event) => setManufacturerAddress(event.target.value)} />
             </Field>
           </div>
         </section>
@@ -159,10 +238,53 @@ export function PublicTestOrderSubmissionPage() {
                   <Field label="功率">
                     <input className={compactInputClass} value={sample.power} onChange={(event) => updateSample(index, { power: event.target.value })} placeholder="如 60W" />
                   </Field>
+                  <Field label="样品照片" className="col-span-2 sm:col-span-5">
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2">
+                        <label className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-sm text-slate-700">
+                          <Camera className="size-4" aria-hidden="true" />
+                          拍照上传
+                          <input
+                            accept="image/*"
+                            capture="environment"
+                            className="sr-only"
+                            multiple
+                            type="file"
+                            onChange={(event) => {
+                              addSamplePhotos(index, [...(event.target.files ?? [])])
+                              event.target.value = ''
+                            }}
+                          />
+                        </label>
+                        <span className="text-xs text-slate-500">{sample.photos.length}/10，每张 10MB</span>
+                      </div>
+                      {sample.photos.length > 0 ? (
+                        <div className="flex flex-wrap gap-2">
+                          {sample.photos.map((photo, photoIndex) => (
+                            <div className="relative" key={photo.preview}>
+                              <img alt={`样品 ${index + 1} 照片 ${photoIndex + 1}`} className="h-12 w-12 rounded object-cover" src={photo.preview} />
+                              <button className="absolute -right-1 -top-1 rounded bg-white px-1 text-[10px] text-slate-500 shadow" type="button" onClick={() => removeSamplePhoto(index, photoIndex)}>移除</button>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  </Field>
                 </div>
               </article>
             ))}
           </div>
+        </section>
+
+        <section className="rounded-xl border border-emerald-100 bg-white p-3 shadow-sm sm:p-4">
+          <div className="mb-2 flex items-center justify-between gap-3">
+            <h2 className="text-base font-semibold">委托确认</h2>
+            <span className="text-xs text-slate-500">签字</span>
+          </div>
+          <p className="mb-2 text-sm text-slate-600">确认上述资料正确无误。</p>
+          <SignaturePad onChange={setSignature} />
+          {signatureError ? <p className="mt-2 text-sm text-red-600">{signatureError}</p> : null}
+          {photoError ? <p className="mt-2 text-sm text-red-600">{photoError}</p> : null}
         </section>
 
         <div className="pt-1">
@@ -173,5 +295,95 @@ export function PublicTestOrderSubmissionPage() {
         </div>
       </form>
     </main>
+  )
+}
+
+function SignaturePad({ onChange }: { onChange: (blob: Blob | null) => void }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const drawing = useRef(false)
+  const dirty = useRef(false)
+
+  function point(event: PointerEvent<HTMLCanvasElement>) {
+    const canvas = canvasRef.current
+    if (!canvas) {
+      return { x: 0, y: 0 }
+    }
+    const rect = canvas.getBoundingClientRect()
+    return {
+      x: (event.clientX - rect.left) * (canvas.width / rect.width),
+      y: (event.clientY - rect.top) * (canvas.height / rect.height),
+    }
+  }
+
+  function exportSignature() {
+    const canvas = canvasRef.current
+    if (!canvas || !dirty.current) {
+      onChange(null)
+      return
+    }
+    canvas.toBlob((blob) => onChange(blob), 'image/png')
+  }
+
+  return (
+    <div>
+      <canvas
+        ref={canvasRef}
+        width={900}
+        height={220}
+        className="h-28 w-full touch-none rounded-lg border border-slate-300 bg-white"
+        onPointerDown={(event) => {
+          const canvas = canvasRef.current
+          const context = canvas?.getContext('2d')
+          if (!canvas || !context) {
+            return
+          }
+          drawing.current = true
+          const start = point(event)
+          context.beginPath()
+          context.moveTo(start.x, start.y)
+          event.currentTarget.setPointerCapture(event.pointerId)
+        }}
+        onPointerMove={(event) => {
+          if (!drawing.current) {
+            return
+          }
+          const context = canvasRef.current?.getContext('2d')
+          if (!context) {
+            return
+          }
+          const next = point(event)
+          context.lineWidth = 3
+          context.lineCap = 'round'
+          context.strokeStyle = '#0f172a'
+          context.lineTo(next.x, next.y)
+          context.stroke()
+          dirty.current = true
+        }}
+        onPointerUp={() => {
+          drawing.current = false
+          exportSignature()
+        }}
+        onPointerCancel={() => {
+          drawing.current = false
+          exportSignature()
+        }}
+      />
+      <button
+        className="mt-2 text-sm text-slate-500"
+        type="button"
+        onClick={() => {
+          const canvas = canvasRef.current
+          const context = canvas?.getContext('2d')
+          if (!canvas || !context) {
+            return
+          }
+          context.clearRect(0, 0, canvas.width, canvas.height)
+          dirty.current = false
+          onChange(null)
+        }}
+      >
+        清除签字
+      </button>
+    </div>
   )
 }

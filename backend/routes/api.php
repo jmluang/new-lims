@@ -171,6 +171,10 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::get('/test-orders/{testOrder}/sample-options', [TestOrderController::class, 'sampleOptions']);
         Route::apiResource('/test-orders', TestOrderController::class);
         Route::get('/public-test-order-submissions', [PublicTestOrderSubmissionReviewController::class, 'index']);
+        Route::get('/public-test-order-submissions/{publicTestOrderSubmission}/signature', [PublicTestOrderSubmissionReviewController::class, 'signature']);
+        Route::get('/public-test-order-submissions/{publicTestOrderSubmission}/samples/{sampleIndex}/photos/{photoIndex}', [PublicTestOrderSubmissionReviewController::class, 'samplePhoto'])
+            ->whereNumber('sampleIndex')
+            ->whereNumber('photoIndex');
         Route::post('/public-test-order-submissions/{publicTestOrderSubmission}/accept', [PublicTestOrderSubmissionReviewController::class, 'accept']);
         Route::post('/public-test-order-submissions/{publicTestOrderSubmission}/reject', [PublicTestOrderSubmissionReviewController::class, 'reject']);
 

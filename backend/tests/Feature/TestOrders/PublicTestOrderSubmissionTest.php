@@ -3,10 +3,13 @@
 namespace Tests\Feature\TestOrders;
 
 use App\Models\Customer;
+use App\Models\PublicTestOrderSubmission;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -329,6 +332,73 @@ class PublicTestOrderSubmissionTest extends TestCase
         $this->postJson('/api/public/test-order-submissions', $payload)
             ->assertStatus(422)
             ->assertJsonValidationErrors('samples');
+    }
+
+    public function test_submission_keeps_manufacturer_signature_and_sample_photo_for_review_and_acceptance(): void
+    {
+        Storage::fake('local');
+        $response = $this->post('/api/public/test-order-submissions', [
+            ...$this->payload([
+                'manufacturer_company' => '星河制造',
+                'manufacturer_address' => '中山市古镇镇制造路 9 号',
+                'samples' => [[
+                    'sample_name' => '路灯',
+                    'photos' => [UploadedFile::fake()->image('lamp.jpg')],
+                ]],
+            ]),
+            'confirmation_signature' => UploadedFile::fake()->image('signature.png'),
+        ], ['Accept' => 'application/json']);
+
+        $response->assertCreated()
+            ->assertJsonMissingPath('data.signature_url')
+            ->assertJsonMissingPath('data.confirmation_signature_path');
+        $submission = PublicTestOrderSubmission::query()->findOrFail($response->json('data.id'));
+        $this->assertSame('星河制造', $submission->manufacturer_company);
+        $this->assertSame('中山市古镇镇制造路 9 号', $submission->manufacturer_address);
+        Storage::disk('local')->assertExists($submission->confirmation_signature_path);
+        Storage::disk('local')->assertExists($submission->samples[0]['photos'][0]['path']);
+
+        $reviewer = $this->userWithPermissions(['test_orders.read', 'test_orders.create']);
+        Sanctum::actingAs($reviewer);
+        $this->getJson('/api/public-test-order-submissions')
+            ->assertOk()
+            ->assertJsonPath('data.0.manufacturer_company', '星河制造')
+            ->assertJsonPath('data.0.signature_url', "/api/public-test-order-submissions/{$submission->id}/signature")
+            ->assertJsonPath('data.0.samples.0.photos.0.url', "/api/public-test-order-submissions/{$submission->id}/samples/0/photos/0")
+            ->assertJsonMissingPath('data.0.samples.0.photos.0.path');
+        $this->get("/api/public-test-order-submissions/{$submission->id}/signature")->assertOk();
+        $this->get("/api/public-test-order-submissions/{$submission->id}/samples/0/photos/0")->assertOk();
+
+        $this->postJson("/api/public-test-order-submissions/{$submission->id}/accept")
+            ->assertCreated();
+        $this->assertDatabaseHas('test_orders', [
+            'manufacturer_company' => '星河制造',
+            'manufacturer_address' => '中山市古镇镇制造路 9 号',
+        ]);
+    }
+
+    public function test_sample_photos_reject_more_than_ten_or_larger_than_ten_megabytes(): void
+    {
+        $this->post('/api/public/test-order-submissions', $this->payload([
+            'samples' => [[
+                'sample_name' => '路灯',
+                'photos' => array_map(
+                    fn (int $index) => UploadedFile::fake()->image("lamp-{$index}.jpg"),
+                    range(1, 11),
+                ),
+            ]],
+        ]), ['Accept' => 'application/json'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('samples.0.photos');
+
+        $this->post('/api/public/test-order-submissions', $this->payload([
+            'samples' => [[
+                'sample_name' => '路灯',
+                'photos' => [UploadedFile::fake()->image('big.jpg')->size(10241)],
+            ]],
+        ]), ['Accept' => 'application/json'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('samples.0.photos.0');
     }
 
     private function customer(): Customer

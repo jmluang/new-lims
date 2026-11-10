@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Eye, Search, XCircle } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { PermissionGate } from '../../components/app/PermissionGate'
 import { api } from '../../lib/api'
 import { type ApiCollection, formatDateTime, inputClass, paginationParams, textareaClass } from '../system/utils'
@@ -12,6 +12,7 @@ type PublicSubmissionSample = {
   model?: string | null
   input_voltage?: string | null
   power?: string | null
+  photos?: Array<{ url: string }>
 }
 
 type PublicSubmissionTestOrder = {
@@ -28,6 +29,9 @@ export type PublicSubmission = {
   client_address?: string | null
   client_contact?: string | null
   client_phone: string
+  manufacturer_company?: string | null
+  manufacturer_address?: string | null
+  signature_url?: string | null
   matched_customer?: { name: string; address?: string | null; contact?: string | null } | null
   samples_count: number
   samples?: PublicSubmissionSample[]
@@ -348,10 +352,18 @@ export function SubmissionDetailModal({
             <InfoItem label="联系人" value={submission.client_contact || '-'} />
             <InfoItem label="联系电话" value={submission.client_phone} />
             <InfoItem label="公司地址" value={submission.client_address || '-'} />
+            <InfoItem label="制造商名称" value={submission.manufacturer_company || '-'} />
+            <InfoItem label="制造商地址" value={submission.manufacturer_address || '-'} />
             <InfoItem label="状态" value={publicSubmissionStatusLabel(submission.status)} />
             <InfoItem label="提交时间" value={formatDateTime(submission.submitted_at)} />
             {submission.test_order ? <InfoItem label="生成委托单" value={submission.test_order.order_no} /> : null}
             {submission.review_remark ? <InfoItem label="拒绝备注" value={submission.review_remark} /> : null}
+            {submission.signature_url ? (
+              <div className="md:col-span-3">
+                <p className="text-xs text-slate-500">委托确认签字</p>
+                <AuthedImage alt="委托确认签字" url={submission.signature_url} />
+              </div>
+            ) : null}
           </section>
 
           {submission.matched_customer ? (
@@ -375,6 +387,14 @@ export function SubmissionDetailModal({
                   <InfoItem label="型号" value={sample.model || '-'} />
                   <InfoItem label="输入电压" value={sample.input_voltage || '-'} />
                   <InfoItem label="功率" value={sample.power || '-'} />
+                  {(sample.photos ?? []).length > 0 ? (
+                    <div className="md:col-span-5">
+                      <p className="text-xs text-slate-500">样品照片</p>
+                      <div className="mt-1 flex gap-2">
+                        {sample.photos?.map((photo) => <AuthedImage alt={`${sample.sample_name}照片`} key={photo.url} url={photo.url} />)}
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               ))}
               {(submission.samples ?? []).length === 0 ? <div className="px-4 py-6 text-center text-sm text-slate-500">暂无样品信息</div> : null}
@@ -423,4 +443,36 @@ function InfoItem({ label, value }: { label: string; value: string | number }) {
       <dd className="mt-1 break-words font-medium text-slate-900">{value}</dd>
     </div>
   )
+}
+
+function AuthedImage({ alt, url }: { alt: string; url: string }) {
+  const [src, setSrc] = useState<string | null>(null)
+
+  useEffect(() => {
+    let objectUrl: string | null = null
+    let cancelled = false
+    api.get(url, { responseType: 'blob' }).then((response) => {
+      objectUrl = URL.createObjectURL(response.data)
+      if (!cancelled) {
+        setSrc(objectUrl)
+      }
+    }).catch(() => {
+      if (!cancelled) {
+        setSrc(null)
+      }
+    })
+
+    return () => {
+      cancelled = true
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl)
+      }
+    }
+  }, [url])
+
+  if (!src) {
+    return <p className="mt-1 text-xs text-slate-400">图片加载中</p>
+  }
+
+  return <img alt={alt} className="mt-1 h-24 max-w-full rounded border border-slate-200 bg-white object-contain" src={src} />
 }
