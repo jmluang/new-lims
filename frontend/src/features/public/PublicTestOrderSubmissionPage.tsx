@@ -2,6 +2,7 @@ import { useMutation } from '@tanstack/react-query'
 import { Camera, CheckCircle2, Loader2, Plus, Send, Trash2 } from 'lucide-react'
 import { useRef, useState, type PointerEvent } from 'react'
 import { api } from '../../lib/api'
+import { attachUploadedPhoto } from './attachUploadedPhoto'
 import { Button, ErrorNotice, Field } from '../system/shared'
 import { inputClass } from '../system/utils'
 
@@ -53,7 +54,13 @@ export function PublicTestOrderSubmissionPage() {
   const [signatureError, setSignatureError] = useState('')
   const [photoError, setPhotoError] = useState('')
   const [samples, setSamples] = useState<SampleRow[]>([{ ...emptySample }])
+  const samplesRef = useRef(samples)
   const [result, setResult] = useState<SubmissionResult | null>(null)
+
+  function commitSamples(next: SampleRow[]) {
+    samplesRef.current = next
+    setSamples(next)
+  }
 
   const submit = useMutation({
     mutationFn: async () => {
@@ -87,11 +94,11 @@ export function PublicTestOrderSubmissionPage() {
   })
 
   function updateSample(index: number, patch: Partial<SampleRow>) {
-    setSamples((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row)))
+    commitSamples(samplesRef.current.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row)))
   }
 
   async function addSamplePhotos(index: number, files: File[]) {
-    const currentCount = samples[index]?.photos.length ?? 0
+    const currentCount = samplesRef.current[index]?.photos.length ?? 0
     const accepted: Array<{ file: File; preview: string }> = []
     let error = ''
     files.forEach((file) => {
@@ -109,7 +116,7 @@ export function PublicTestOrderSubmissionPage() {
     if (accepted.length === 0) {
       return
     }
-    setSamples((current) => current.map((row, rowIndex) => (
+    commitSamples(samplesRef.current.map((row, rowIndex) => (
       rowIndex === index
         ? { ...row, photos: [...row.photos, ...accepted.map(({ preview }) => ({ id: null, preview, uploading: true }))] }
         : row
@@ -119,24 +126,14 @@ export function PublicTestOrderSubmissionPage() {
       form.append('photo', file)
       try {
         const response = await api.post<{ data: { id: string } }>('/api/public/test-order-submissions/photos', form)
-        const id = response.data.data.id
-        let attached = false
-        setSamples((current) => current.map((row) => ({
-          ...row,
-          photos: row.photos.map((photo) => {
-            if (photo.preview !== preview) {
-              return photo
-            }
-            attached = true
-            return { ...photo, id, uploading: false }
-          }),
-        })))
-        if (!attached) {
-          await api.delete(`/api/public/test-order-submissions/photos/${id}`)
+        const attached = attachUploadedPhoto(samplesRef.current, preview, response.data.data.id)
+        commitSamples(attached.samples)
+        if (!attached.attached) {
+          await api.delete(`/api/public/test-order-submissions/photos/${response.data.data.id}`)
         }
       } catch {
         setPhotoError('照片上传失败，请重试')
-        setSamples((current) => current.map((row) => ({
+        commitSamples(samplesRef.current.map((row) => ({
           ...row,
           photos: row.photos.filter((photo) => photo.preview !== preview),
         })))
@@ -153,28 +150,22 @@ export function PublicTestOrderSubmissionPage() {
   }
 
   function removeSamplePhoto(index: number, photoIndex: number) {
-    setSamples((current) => current.map((row, rowIndex) => {
-      if (rowIndex !== index) {
-        return row
-      }
-      const removed = row.photos[photoIndex]
-      if (removed) {
-        discardPhoto(removed)
-      }
-
-      return { ...row, photos: row.photos.filter((_, currentIndex) => currentIndex !== photoIndex) }
-    }))
+    const current = samplesRef.current
+    const removed = current[index]?.photos[photoIndex]
+    if (removed) {
+      discardPhoto(removed)
+    }
+    commitSamples(current.map((row, rowIndex) => (
+      rowIndex === index
+        ? { ...row, photos: row.photos.filter((_, currentIndex) => currentIndex !== photoIndex) }
+        : row
+    )))
   }
 
   function removeSample(index: number) {
-    setSamples((current) => current.filter((row, rowIndex) => {
-      if (rowIndex === index) {
-        row.photos.forEach(discardPhoto)
-        return false
-      }
-
-      return true
-    }))
+    const current = samplesRef.current
+    current[index]?.photos.forEach(discardPhoto)
+    commitSamples(current.filter((_, rowIndex) => rowIndex !== index))
   }
 
   if (result) {
@@ -262,7 +253,7 @@ export function PublicTestOrderSubmissionPage() {
             <div>
               <h2 className="text-base font-semibold">样品信息</h2>
             </div>
-            <Button className="h-8 px-2.5" variant="secondary" onClick={() => setSamples((current) => (current.length >= 20 ? current : [...current, { ...emptySample }]))} disabled={samples.length >= 20}>
+            <Button className="h-8 px-2.5" variant="secondary" onClick={() => commitSamples(samplesRef.current.length >= 20 ? samplesRef.current : [...samplesRef.current, { ...emptySample }])} disabled={samples.length >= 20}>
               <Plus className="size-4" aria-hidden="true" />
               添加
             </Button>
