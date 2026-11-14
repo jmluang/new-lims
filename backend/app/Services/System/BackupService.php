@@ -9,12 +9,8 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Storage;
-use RecursiveDirectoryIterator;
-use RecursiveIteratorIterator;
 use RuntimeException;
-use SplFileInfo;
 use Throwable;
-use ZipArchive;
 
 class BackupService
 {
@@ -41,18 +37,14 @@ class BackupService
 
             $directory = 'backups/'.Carbon::now()->format('YmdHis').'-'.$backupRun->id;
             $databasePath = "{$directory}/database.sql";
-            $filesPath = "{$directory}/files.zip";
 
             $this->writeDatabaseDump($databasePath);
-            $this->writeFilesArchive($filesPath);
-
-            $size = filesize(Storage::disk('local')->path($databasePath)) + filesize(Storage::disk('local')->path($filesPath));
 
             $backupRun->update([
                 'status' => 'succeeded',
                 'database_path' => $databasePath,
-                'files_path' => $filesPath,
-                'size_bytes' => $size,
+                'files_path' => null,
+                'size_bytes' => filesize(Storage::disk('local')->path($databasePath)),
                 'finished_at' => Carbon::now(),
             ]);
 
@@ -67,15 +59,19 @@ class BackupService
     }
 
     /**
-     * @return array{restored: bool, database_path: string, files_path: string}
+     * @return array{restored: bool, database_path: string, files_path: ?string}
      */
     public function restore(BackupRun $backupRun): array
     {
-        if ($backupRun->status !== 'succeeded' || ! $backupRun->database_path || ! $backupRun->files_path) {
+        if ($backupRun->status !== 'succeeded' || ! $backupRun->database_path) {
             throw new RuntimeException('Backup run is not restorable.');
         }
 
-        if (! Storage::disk('local')->exists($backupRun->database_path) || ! Storage::disk('local')->exists($backupRun->files_path)) {
+        if (! Storage::disk('local')->exists($backupRun->database_path)) {
+            throw new RuntimeException('Backup files are missing.');
+        }
+
+        if ($backupRun->files_path && ! Storage::disk('local')->exists($backupRun->files_path)) {
             throw new RuntimeException('Backup files are missing.');
         }
 
@@ -282,44 +278,6 @@ class BackupService
         $statement = $connection->selectOne('SELECT sql FROM sqlite_master WHERE type = ? AND name = ?', ['table', $table]);
 
         return ($statement?->sql ?? '-- create statement unavailable').';';
-    }
-
-    private function writeFilesArchive(string $path): void
-    {
-        $absolutePath = Storage::disk('local')->path($path);
-        $directory = dirname($absolutePath);
-
-        if (! is_dir($directory)) {
-            mkdir($directory, 0775, true);
-        }
-
-        $zip = new ZipArchive;
-        if ($zip->open($absolutePath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-            throw new RuntimeException('Unable to create backup file archive.');
-        }
-
-        $root = Storage::disk('local')->path('');
-        $added = false;
-
-        foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root)) as $file) {
-            if (! $file instanceof SplFileInfo || ! $file->isFile()) {
-                continue;
-            }
-
-            $relativePath = ltrim(str_replace($root, '', $file->getPathname()), DIRECTORY_SEPARATOR);
-            if ($relativePath === '' || str_starts_with($relativePath, 'backups'.DIRECTORY_SEPARATOR)) {
-                continue;
-            }
-
-            $zip->addFile($file->getPathname(), str_replace(DIRECTORY_SEPARATOR, '/', $relativePath));
-            $added = true;
-        }
-
-        if (! $added) {
-            $zip->addFromString('manifest.json', json_encode(['files' => []], JSON_THROW_ON_ERROR));
-        }
-
-        $zip->close();
     }
 
     private function quoteIdentifier(string $identifier): string

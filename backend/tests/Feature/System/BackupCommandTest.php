@@ -37,7 +37,7 @@ class BackupCommandTest extends TestCase
         @unlink(storage_path('framework/testing-backup-source.sqlite'));
     }
 
-    public function test_backup_command_writes_database_dump_file_archive_and_audit_log(): void
+    public function test_backup_command_writes_database_dump_without_file_archive_and_records_audit_log(): void
     {
         Carbon::setTestNow('2026-06-15 12:17:08');
         Storage::disk('local')->put('uploads/evidence.txt', 'file evidence');
@@ -50,9 +50,10 @@ class BackupCommandTest extends TestCase
         $this->assertSame('daily', $backupRun->type);
         $this->assertSame('succeeded', $backupRun->status);
         $this->assertNotNull($backupRun->database_path);
-        $this->assertNotNull($backupRun->files_path);
+        $this->assertNull($backupRun->files_path);
         Storage::disk('local')->assertExists($backupRun->database_path);
-        Storage::disk('local')->assertExists($backupRun->files_path);
+        Storage::disk('local')->assertMissing('backups/20260615121708-'.$backupRun->id.'/files.zip');
+        $this->assertStringNotContainsString('file evidence', Storage::disk('local')->get($backupRun->database_path));
         $dump = Storage::disk('local')->get($backupRun->database_path);
         $this->assertStringContainsString('backup_runs', $dump);
         $this->assertStringContainsString('-- created_at: 2026-06-15 12:17:08', $dump);
@@ -484,6 +485,27 @@ class BackupCommandTest extends TestCase
         $restoreMetadata = Storage::disk('local')->get("backups/restores/{$backupRun->id}.json");
         $this->assertStringContainsString('"restored_at":"2026-06-15 12:17:08"', $restoreMetadata);
         $this->assertStringNotContainsString('T12:17:08', $restoreMetadata);
+    }
+
+    public function test_database_only_backup_can_be_restored_without_a_file_archive(): void
+    {
+        Storage::disk('local')->put('backups/test/database.sql', '-- restore candidate');
+        $backupRun = BackupRun::query()->create([
+            'type' => 'manual',
+            'status' => 'succeeded',
+            'database_path' => 'backups/test/database.sql',
+            'files_path' => null,
+            'size_bytes' => 20,
+            'started_at' => now(),
+            'finished_at' => now(),
+        ]);
+
+        Sanctum::actingAs($this->userWithPermissions(['system.backups.restore']));
+
+        $this->postJson("/api/backups/{$backupRun->id}/restore")
+            ->assertOk()
+            ->assertJsonPath('data.restored', true)
+            ->assertJsonPath('data.files_path', null);
     }
 
     private function userWithPermissions(array $permissions): User
