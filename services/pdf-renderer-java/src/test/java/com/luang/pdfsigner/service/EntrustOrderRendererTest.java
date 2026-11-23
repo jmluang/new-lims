@@ -4,10 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.luang.pdfsigner.dto.EntrustOrderPayload;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.ArrayList;
+import java.util.List;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.pdfbox.text.TextPosition;
 import org.junit.jupiter.api.Test;
 
 class EntrustOrderRendererTest {
@@ -245,10 +249,153 @@ class EntrustOrderRendererTest {
         assertThat(text).doesNotContain("[签名加载失败]");
     }
 
+    @Test
+    void wrapsLongPartyAndSampleNamesInsteadOfTruncating() throws Exception {
+        String clientCompany = "委托单位".repeat(18) + "全称结尾甲";
+        String clientAddress = "委托地址".repeat(24) + "地址结尾乙";
+        String manufacturerCompany = "制造商".repeat(18) + "全称结尾丙";
+        String manufacturerAddress = "制造地址".repeat(24) + "地址结尾丁";
+        String producerCompany = "生产厂".repeat(18) + "全称结尾戊";
+        String producerAddress = "生产地址".repeat(24) + "地址结尾己";
+        String sampleName = "样品名称".repeat(16) + "名称结尾庚";
+        String payload = """
+                {
+                  "base": {"entrust_number": "26120081362"},
+                  "client": {
+                    "company_name": "%s",
+                    "address": "%s",
+                    "contact": "张三",
+                    "phone": "13800000000",
+                    "email": "client@example.com"
+                  },
+                  "manufacturer": {
+                    "company_name": "%s",
+                    "address": "%s",
+                    "contact": "李四",
+                    "phone": "13800000001",
+                    "email": "maker@example.com"
+                  },
+                  "producer": {
+                    "company_name": "%s",
+                    "address": "%s",
+                    "contact": "王五",
+                    "phone": "13800000002",
+                    "email": "plant@example.com"
+                  },
+                  "samples": [{"name": "%s", "model": "X1", "current": "1A"}]
+                }
+                """.formatted(
+                clientCompany,
+                clientAddress,
+                manufacturerCompany,
+                manufacturerAddress,
+                producerCompany,
+                producerAddress,
+                sampleName);
+
+        byte[] pdf = new EntrustOrderRenderer().render(mapper.readValue(payload, EntrustOrderPayload.class));
+        try (PDDocument document = Loader.loadPDF(pdf)) {
+            assertThat(document.getNumberOfPages()).isEqualTo(1);
+        }
+        String text = extractText(pdf);
+        String compact = text.replaceAll("\\s+", "");
+
+        assertThat(compact).contains(clientCompany, clientAddress, manufacturerCompany, manufacturerAddress,
+                producerCompany, producerAddress, sampleName);
+        assertThat(text).doesNotContain("...");
+        assertThat(text).contains("张三", "李四", "王五", "X1");
+
+        float margin = 15f * 72f / 25.4f;
+        float contentWidth = PDRectangle.A4.getWidth() - margin * 2;
+        float labelWidth = contentWidth * 0.15f;
+        float companyWidth = contentWidth * 0.4f;
+        float fieldLabelWidth = contentWidth * 0.07f;
+        float fieldValueWidth = (contentWidth - labelWidth - companyWidth - fieldLabelWidth * 2) / 2f;
+        float addressRight = margin + labelWidth + companyWidth + fieldValueWidth;
+        float sampleNameRight = margin + contentWidth * 0.13f + contentWidth * 0.23f;
+        List<TextPosition> positions = extractPositions(pdf);
+
+        assertThat(rightEdge(positions, "全称结尾甲")).isLessThanOrEqualTo(margin + labelWidth + companyWidth + 0.5f);
+        assertThat(rightEdge(positions, "地址结尾乙")).isLessThanOrEqualTo(addressRight + 0.5f);
+        assertThat(rightEdge(positions, "全称结尾丙")).isLessThanOrEqualTo(margin + labelWidth + companyWidth + 0.5f);
+        assertThat(rightEdge(positions, "地址结尾丁")).isLessThanOrEqualTo(addressRight + 0.5f);
+        assertThat(rightEdge(positions, "全称结尾戊")).isLessThanOrEqualTo(margin + labelWidth + companyWidth + 0.5f);
+        assertThat(rightEdge(positions, "地址结尾己")).isLessThanOrEqualTo(addressRight + 0.5f);
+        assertThat(rightEdge(positions, "名称结尾庚")).isLessThanOrEqualTo(sampleNameRight + 0.5f);
+        assertThat(lineCount(positions, clientCompany)).isGreaterThan(1);
+        assertThat(lineCount(positions, sampleName)).isGreaterThan(1);
+    }
+
+    private float rightEdge(List<TextPosition> positions, String marker) {
+        float edge = Float.NEGATIVE_INFINITY;
+        StringBuilder window = new StringBuilder();
+        List<TextPosition> windowPositions = new ArrayList<>();
+        for (TextPosition position : positions) {
+            window.append(position.getUnicode());
+            windowPositions.add(position);
+            if (window.length() > marker.length()) {
+                int extra = window.length() - marker.length();
+                window.delete(0, extra);
+                windowPositions.subList(0, extra).clear();
+            }
+            if (window.toString().equals(marker)) {
+                for (TextPosition markerPosition : windowPositions) {
+                    edge = Math.max(edge, markerPosition.getXDirAdj() + markerPosition.getWidthDirAdj());
+                }
+            }
+        }
+        assertThat(edge).isGreaterThan(0f);
+        return edge;
+    }
+
+    private int lineCount(List<TextPosition> positions, String value) {
+        StringBuilder window = new StringBuilder();
+        List<Float> ys = new ArrayList<>();
+        int count = 0;
+        for (TextPosition position : positions) {
+            String unicode = position.getUnicode();
+            if (unicode == null || unicode.isBlank()) {
+                continue;
+            }
+            window.append(unicode);
+            ys.add(position.getYDirAdj());
+            while (window.length() > value.length()) {
+                window.deleteCharAt(0);
+                ys.remove(0);
+            }
+            if (!window.toString().equals(value)) {
+                continue;
+            }
+            float previous = Float.NaN;
+            for (float y : ys) {
+                if (Float.isNaN(previous) || Math.abs(y - previous) > 1f) {
+                    count++;
+                    previous = y;
+                }
+            }
+            break;
+        }
+        return count;
+    }
+
     private String extractText(byte[] pdf) throws Exception {
         try (PDDocument document = Loader.loadPDF(pdf)) {
             return new PDFTextStripper().getText(document);
         }
+    }
+
+    private List<TextPosition> extractPositions(byte[] pdf) throws Exception {
+        List<TextPosition> positions = new ArrayList<>();
+        try (PDDocument document = Loader.loadPDF(pdf)) {
+            PDFTextStripper stripper = new PDFTextStripper() {
+                @Override
+                protected void writeString(String text, List<TextPosition> textPositions) {
+                    positions.addAll(textPositions);
+                }
+            };
+            stripper.getText(document);
+        }
+        return positions;
     }
 
     private String largePayloadWithTwelveSamples() {

@@ -13,6 +13,7 @@ import java.net.URI;
 import java.net.URL;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
@@ -24,6 +25,7 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream.AppendMode;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
+import org.apache.pdfbox.util.Matrix;
 import org.springframework.stereotype.Service;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,6 +46,7 @@ public class EntrustOrderRenderer {
     private static final float TITLE_FONT_SIZE = 16f;
     private static final float NORMAL_FONT_SIZE = 10f;
     private static final float SMALL_FONT_SIZE = 9f;
+    private static final float MIN_SINGLE_PAGE_SCALE = 0.72f;
 
     private static final class PageCursor implements AutoCloseable {
         private final PDDocument document;
@@ -53,6 +56,7 @@ public class EntrustOrderRenderer {
         private PDPage page;
         private PDPageContentStream content;
         private float y;
+        private boolean allowPageBreak = true;
 
         private PageCursor(PDDocument document, PDFont font, float margin) throws IOException {
             this.document = document;
@@ -91,9 +95,24 @@ public class EntrustOrderRenderer {
         }
 
         private void ensureSpace(float requiredHeight) throws IOException {
-            if (y - requiredHeight < margin) {
+            if (allowPageBreak && y - requiredHeight < margin) {
                 newPage();
             }
+        }
+
+        private void fitOnSinglePage(float scale) throws IOException {
+            if (scale >= 0.999f) {
+                return;
+            }
+            allowPageBreak = false;
+            float pageWidth = page.getMediaBox().getWidth();
+            float pageHeight = page.getMediaBox().getHeight();
+            float inkWidth = pageWidth - margin * 2;
+            float left = (pageWidth - scale * inkWidth) / 2f;
+            float tx = left - scale * margin;
+            float top = pageHeight - margin;
+            float ty = top * (1f - scale);
+            content.transform(new Matrix(scale, 0, 0, scale, tx, ty));
         }
 
     private void newPage() throws IOException {
@@ -132,6 +151,7 @@ public class EntrustOrderRenderer {
             PDFont font = resolveFont(document);
 
             try (PageCursor cursor = new PageCursor(document, font, mm(PAGE_MARGIN_MM))) {
+                cursor.fitOnSinglePage(singlePageScale(documentHeight(font, cursor.contentWidth(), payload)));
                 cursor.moveTo(drawHeader(cursor.content(), font, cursor.margin(), cursor.y(), cursor.contentWidth(), payload));
                 cursor.moveTo(drawTitle(cursor.content(), font, cursor.margin(), cursor.y(), cursor.contentWidth()));
                 drawMainContent(cursor, payload);
@@ -194,7 +214,7 @@ public class EntrustOrderRenderer {
         cursor.ensureSpace(ROW_HEIGHT * 3 + mm(2));
         cursor.moveTo(drawBasicInfoSection(cursor.content(), cursor.font(), cursor.margin(), cursor.y(), cursor.contentWidth(), payload));
 
-        cursor.ensureSpace(ROW_HEIGHT * 7 + mm(2));
+        cursor.ensureSpace(clientSectionHeight(cursor.font(), cursor.contentWidth(), payload));
         cursor.moveTo(drawClientSection(cursor.content(), cursor.font(), cursor.margin(), cursor.y(), cursor.contentWidth(), payload));
 
         cursor.ensureSpace(standardsSectionHeight(payload));
@@ -273,45 +293,36 @@ public class EntrustOrderRenderer {
 
     private float drawPartyInfoBlock(PDPageContentStream content, PDFont font, float margin, float cursorY, float contentWidth,
                                      String label, boolean required, EntrustOrderPayload.Party party) throws IOException {
-        float labelWidth = contentWidth * 0.15f;
-        float companyWidth = contentWidth * 0.4f;
-        float fieldLabelWidth = contentWidth * 0.07f;
-        float remaining = contentWidth - labelWidth - companyWidth - fieldLabelWidth * 2;
-        float fieldValueWidth = Math.max(remaining / 2f, mm(15f));
-        float adjustment = contentWidth - labelWidth - companyWidth - fieldLabelWidth * 2 - fieldValueWidth * 2;
-        if (Math.abs(adjustment) > 0.01f) {
-            fieldValueWidth += adjustment / 2f;
-        }
+        PartyColumns columns = partyColumns(contentWidth);
+        String companyName = partyField(party, EntrustOrderPayload.Party::companyName);
+        String address = partyField(party, EntrustOrderPayload.Party::address);
+        float companyRowHeight = wrappedRowHeight(font, companyName, columns.companyWidth());
+        float addressRowHeight = wrappedRowHeight(font, address, columns.addressWidth());
 
         float y = cursorY;
         String labelText = required ? label + "*" : label;
 
-        drawLabelCell(content, font, margin, y - ROW_HEIGHT, labelWidth, ROW_HEIGHT, labelText, required);
-        drawCell(content, font, margin + labelWidth, y - ROW_HEIGHT, companyWidth, ROW_HEIGHT,
-                partyField(party, EntrustOrderPayload.Party::companyName), false);
-        float contactLabelX = margin + labelWidth + companyWidth;
-        drawCell(content, font, contactLabelX, y - ROW_HEIGHT, fieldLabelWidth, ROW_HEIGHT, "联系人", false);
-        drawCell(content, font, contactLabelX + fieldLabelWidth, y - ROW_HEIGHT, fieldValueWidth, ROW_HEIGHT,
+        drawLabelCell(content, font, margin, y - companyRowHeight, columns.labelWidth(), companyRowHeight, labelText, required);
+        drawWrappedCell(content, font, margin + columns.labelWidth(), y - companyRowHeight, columns.companyWidth(), companyRowHeight, companyName);
+        float contactLabelX = margin + columns.labelWidth() + columns.companyWidth();
+        drawCell(content, font, contactLabelX, y - companyRowHeight, columns.fieldLabelWidth(), companyRowHeight, "联系人", false);
+        drawCell(content, font, contactLabelX + columns.fieldLabelWidth(), y - companyRowHeight, columns.fieldValueWidth(), companyRowHeight,
                 partyField(party, EntrustOrderPayload.Party::contact), false);
-        float phoneLabelX = contactLabelX + fieldLabelWidth + fieldValueWidth;
-        drawCell(content, font, phoneLabelX, y - ROW_HEIGHT, fieldLabelWidth, ROW_HEIGHT, "电话", false);
-        drawCell(content, font, phoneLabelX + fieldLabelWidth, y - ROW_HEIGHT, fieldValueWidth, ROW_HEIGHT,
+        float phoneLabelX = contactLabelX + columns.fieldLabelWidth() + columns.fieldValueWidth();
+        drawCell(content, font, phoneLabelX, y - companyRowHeight, columns.fieldLabelWidth(), companyRowHeight, "电话", false);
+        drawCell(content, font, phoneLabelX + columns.fieldLabelWidth(), y - companyRowHeight, columns.fieldValueWidth(), companyRowHeight,
                 partyField(party, EntrustOrderPayload.Party::phone), false);
 
-        y -= ROW_HEIGHT;
+        y -= companyRowHeight;
         String addressLabel = required ? "地址*" : "地址";
-        float emailLabelWidth = fieldLabelWidth;
-        float addressWidth = companyWidth + fieldValueWidth;
-        float emailValueWidth = contentWidth - labelWidth - addressWidth - emailLabelWidth;
-        drawLabelCell(content, font, margin, y - ROW_HEIGHT, labelWidth, ROW_HEIGHT, addressLabel, required);
-        drawCell(content, font, margin + labelWidth, y - ROW_HEIGHT, addressWidth, ROW_HEIGHT,
-                partyField(party, EntrustOrderPayload.Party::address), false);
-        float emailLabelX = margin + labelWidth + addressWidth;
-        drawCell(content, font, emailLabelX, y - ROW_HEIGHT, emailLabelWidth, ROW_HEIGHT, "邮箱", false);
-        drawCell(content, font, emailLabelX + emailLabelWidth, y - ROW_HEIGHT, emailValueWidth, ROW_HEIGHT,
+        drawLabelCell(content, font, margin, y - addressRowHeight, columns.labelWidth(), addressRowHeight, addressLabel, required);
+        drawWrappedCell(content, font, margin + columns.labelWidth(), y - addressRowHeight, columns.addressWidth(), addressRowHeight, address);
+        float emailLabelX = margin + columns.labelWidth() + columns.addressWidth();
+        drawCell(content, font, emailLabelX, y - addressRowHeight, columns.fieldLabelWidth(), addressRowHeight, "邮箱", false);
+        drawCell(content, font, emailLabelX + columns.fieldLabelWidth(), y - addressRowHeight, columns.emailValueWidth(), addressRowHeight,
                 partyField(party, EntrustOrderPayload.Party::email), false);
 
-        y -= ROW_HEIGHT;
+        y -= addressRowHeight;
         return y - mm(1f);
     }
 
@@ -391,17 +402,17 @@ public class EntrustOrderRenderer {
     }
 
     private void drawSampleSection(PageCursor cursor, EntrustOrderPayload payload) throws IOException {
-        cursor.ensureSpace(ROW_HEIGHT + sampleBlockHeight());
-        drawSectionHeader(cursor.content(), cursor.font(), cursor.margin(), cursor.y(), cursor.contentWidth(), "*样品信息");
-        cursor.moveTo(cursor.y() - ROW_HEIGHT);
-
         List<EntrustOrderPayload.Sample> samples = payload.effectiveSamples();
         if (samples.isEmpty()) {
             samples = List.of(new EntrustOrderPayload.Sample("", "", "", "", "", "", null, "", null, "", ""));
         }
 
+        cursor.ensureSpace(ROW_HEIGHT + sampleBlockHeight(cursor.font(), cursor.contentWidth(), samples.get(0)));
+        drawSectionHeader(cursor.content(), cursor.font(), cursor.margin(), cursor.y(), cursor.contentWidth(), "*样品信息");
+        cursor.moveTo(cursor.y() - ROW_HEIGHT);
+
         for (EntrustOrderPayload.Sample sample : samples) {
-            cursor.ensureSpace(sampleBlockHeight());
+            cursor.ensureSpace(sampleBlockHeight(cursor.font(), cursor.contentWidth(), sample));
             cursor.moveTo(drawSingleSampleBlock(cursor.content(), cursor.font(), cursor.margin(), cursor.y(), cursor.contentWidth(), sample));
         }
 
@@ -411,26 +422,27 @@ public class EntrustOrderRenderer {
     private float drawSingleSampleBlock(PDPageContentStream content, PDFont font, float margin, float cursorY, float contentWidth,
                                         EntrustOrderPayload.Sample sample) throws IOException {
         float col1Width = contentWidth * 0.13f;
-        float col2Width = contentWidth * 0.23f;
+        float col2Width = sampleNameWidth(contentWidth);
         float col3Width = contentWidth * 0.12f;
         float col4Width = contentWidth * 0.12f;
         float col5Width = contentWidth * 0.15f;
         float col6Width = contentWidth - (col1Width + col2Width + col3Width + col4Width + col5Width);
         float y = cursorY;
+        String sampleName = sampleField(sample, EntrustOrderPayload.Sample::name, "");
+        float nameRowHeight = wrappedRowHeight(font, sampleName, col2Width);
 
         // Sample name
-        drawLabelCell(content, font, margin, y - ROW_HEIGHT, col1Width, ROW_HEIGHT, "名称*", true);
-        drawCell(content, font, margin + col1Width, y - ROW_HEIGHT, col2Width, ROW_HEIGHT,
-                sampleField(sample, EntrustOrderPayload.Sample::name, ""), false);
-        drawLabelCell(content, font, margin + col1Width + col2Width, y - ROW_HEIGHT, col3Width, ROW_HEIGHT, "额定电流", false);
-        drawCell(content, font, margin + col1Width + col2Width + col3Width, y - ROW_HEIGHT, col4Width, ROW_HEIGHT,
+        drawLabelCell(content, font, margin, y - nameRowHeight, col1Width, nameRowHeight, "名称*", true);
+        drawWrappedCell(content, font, margin + col1Width, y - nameRowHeight, col2Width, nameRowHeight, sampleName);
+        drawLabelCell(content, font, margin + col1Width + col2Width, y - nameRowHeight, col3Width, nameRowHeight, "额定电流", false);
+        drawCell(content, font, margin + col1Width + col2Width + col3Width, y - nameRowHeight, col4Width, nameRowHeight,
                 sampleField(sample, EntrustOrderPayload.Sample::current, ""), false);
-        drawLabelCell(content, font, margin + col1Width + col2Width + col3Width + col4Width, y - ROW_HEIGHT, col5Width, ROW_HEIGHT, "状态", false);
-        drawCell(content, font, margin + col1Width + col2Width + col3Width + col4Width + col5Width, y - ROW_HEIGHT, col6Width, ROW_HEIGHT,
+        drawLabelCell(content, font, margin + col1Width + col2Width + col3Width + col4Width, y - nameRowHeight, col5Width, nameRowHeight, "状态", false);
+        drawCell(content, font, margin + col1Width + col2Width + col3Width + col4Width + col5Width, y - nameRowHeight, col6Width, nameRowHeight,
                 renderSampleStatus(sample), false);
 
         // Model
-        y -= ROW_HEIGHT;
+        y -= nameRowHeight;
         drawLabelCell(content, font, margin, y - ROW_HEIGHT, col1Width, ROW_HEIGHT, "型号*", true);
         drawCell(content, font, margin + col1Width, y - ROW_HEIGHT, col2Width, ROW_HEIGHT,
                 sampleField(sample, EntrustOrderPayload.Sample::model, ""), false);
@@ -667,6 +679,58 @@ public class EntrustOrderRenderer {
         // Footer would be at bottom of page if needed
     }
 
+    private float singlePageScale(float naturalHeight) {
+        float available = PDRectangle.A4.getHeight() - mm(PAGE_MARGIN_MM) * 2;
+        if (naturalHeight <= available) {
+            return 1f;
+        }
+        float scale = available / naturalHeight;
+        return scale >= MIN_SINGLE_PAGE_SCALE ? scale : 1f;
+    }
+
+    private float documentHeight(PDFont font, float contentWidth, EntrustOrderPayload payload) throws IOException {
+        return headerSectionHeight()
+                + titleSectionHeight()
+                + basicSectionHeight()
+                + clientSectionHeight(font, contentWidth, payload)
+                + standardsSectionHeight(payload)
+                + sampleSectionHeight(font, contentWidth, payload)
+                + logisticsSectionHeight()
+                + signatureSectionHeight();
+    }
+
+    private float headerSectionHeight() {
+        return ROW_HEIGHT * 2 + mm(3);
+    }
+
+    private float titleSectionHeight() {
+        return mm(12);
+    }
+
+    private float basicSectionHeight() {
+        return ROW_HEIGHT * 3 + mm(2);
+    }
+
+    private float logisticsSectionHeight() {
+        return ROW_HEIGHT * 6 + mm(2);
+    }
+
+    private float signatureSectionHeight() {
+        return SIGNATURE_DECLARATION_HEIGHT + ROW_HEIGHT * 3 + mm(4);
+    }
+
+    private float sampleSectionHeight(PDFont font, float contentWidth, EntrustOrderPayload payload) throws IOException {
+        List<EntrustOrderPayload.Sample> samples = payload.effectiveSamples();
+        if (samples.isEmpty()) {
+            samples = List.of(new EntrustOrderPayload.Sample("", "", "", "", "", "", null, "", null, "", ""));
+        }
+        float height = ROW_HEIGHT + mm(2);
+        for (EntrustOrderPayload.Sample sample : samples) {
+            height += sampleBlockHeight(font, contentWidth, sample);
+        }
+        return height;
+    }
+
     private float standardsSectionHeight(EntrustOrderPayload payload) {
         int standardRows = 1;
         if (payload.requirements() != null
@@ -677,9 +741,53 @@ public class EntrustOrderRenderer {
         return ROW_HEIGHT * (1 + 1 + standardRows + 3) + mm(2);
     }
 
-    private float sampleBlockHeight() {
-        return ROW_HEIGHT * 4;
+    private float sampleBlockHeight(PDFont font, float contentWidth, EntrustOrderPayload.Sample sample) throws IOException {
+        String sampleName = sampleField(sample, EntrustOrderPayload.Sample::name, "");
+        return wrappedRowHeight(font, sampleName, sampleNameWidth(contentWidth)) + ROW_HEIGHT * 3;
     }
+
+    private float sampleNameWidth(float contentWidth) {
+        return contentWidth * 0.23f;
+    }
+
+    private float clientSectionHeight(PDFont font, float contentWidth, EntrustOrderPayload payload) throws IOException {
+        return ROW_HEIGHT
+                + partyBlockHeight(font, contentWidth, payload.client())
+                + partyBlockHeight(font, contentWidth, payload.manufacturer())
+                + partyBlockHeight(font, contentWidth, payload.producer())
+                + mm(2);
+    }
+
+    private float partyBlockHeight(PDFont font, float contentWidth, EntrustOrderPayload.Party party) throws IOException {
+        PartyColumns columns = partyColumns(contentWidth);
+        return wrappedRowHeight(font, partyField(party, EntrustOrderPayload.Party::companyName), columns.companyWidth())
+                + wrappedRowHeight(font, partyField(party, EntrustOrderPayload.Party::address), columns.addressWidth())
+                + mm(1f);
+    }
+
+    private PartyColumns partyColumns(float contentWidth) {
+        float labelWidth = contentWidth * 0.15f;
+        float companyWidth = contentWidth * 0.4f;
+        float fieldLabelWidth = contentWidth * 0.07f;
+        float remaining = contentWidth - labelWidth - companyWidth - fieldLabelWidth * 2;
+        float fieldValueWidth = Math.max(remaining / 2f, mm(15f));
+        float adjustment = contentWidth - labelWidth - companyWidth - fieldLabelWidth * 2 - fieldValueWidth * 2;
+        if (Math.abs(adjustment) > 0.01f) {
+            fieldValueWidth += adjustment / 2f;
+        }
+        float addressWidth = companyWidth + fieldValueWidth;
+        float emailValueWidth = contentWidth - labelWidth - addressWidth - fieldLabelWidth;
+        return new PartyColumns(labelWidth, companyWidth, fieldLabelWidth, fieldValueWidth, addressWidth, emailValueWidth);
+    }
+
+    private record PartyColumns(
+            float labelWidth,
+            float companyWidth,
+            float fieldLabelWidth,
+            float fieldValueWidth,
+            float addressWidth,
+            float emailValueWidth
+    ) {}
 
     private void drawSectionHeader(PDPageContentStream content, PDFont font, float x, float y, float width, String title) throws IOException {
         // Draw gray background
@@ -820,6 +928,84 @@ public class EntrustOrderRenderer {
         return text.replace('\t', ' ')
                   .replaceAll("\\p{C}", "")
                   .trim();
+    }
+
+    private void drawWrappedCell(PDPageContentStream content, PDFont font, float x, float y,
+                                  float width, float height, String text) throws IOException {
+        drawRectangle(content, x, y, width, height);
+        List<String> lines = wrapText(font, text, SMALL_FONT_SIZE, cellInnerWidth(width));
+        if (lines.isEmpty()) {
+            return;
+        }
+
+        float leading = textLeading();
+        float block = (lines.size() - 1) * leading + SMALL_FONT_SIZE;
+        float baseline = y + (height + block) / 2f - SMALL_FONT_SIZE;
+        beginBlackText(content);
+        content.setFont(font, SMALL_FONT_SIZE);
+        content.newLineAtOffset(x + CELL_PADDING, baseline);
+        for (int index = 0; index < lines.size(); index++) {
+            if (index > 0) {
+                content.newLineAtOffset(0, -leading);
+            }
+            content.showText(lines.get(index));
+        }
+        content.endText();
+    }
+
+    private float wrappedRowHeight(PDFont font, String text, float cellWidth) throws IOException {
+        int lines = wrapText(font, text, SMALL_FONT_SIZE, cellInnerWidth(cellWidth)).size();
+        return rowHeightForLineCount(Math.max(lines, 1));
+    }
+
+    private float rowHeightForLineCount(int lines) {
+        if (lines <= 1) {
+            return ROW_HEIGHT;
+        }
+        float block = (lines - 1) * textLeading() + SMALL_FONT_SIZE;
+        return Math.max(ROW_HEIGHT, block + CELL_PADDING * 2);
+    }
+
+    private float textLeading() {
+        return SMALL_FONT_SIZE + 2f;
+    }
+
+    private float cellInnerWidth(float cellWidth) {
+        return Math.max(1f, cellWidth - CELL_PADDING * 2);
+    }
+
+    private List<String> wrapText(PDFont font, String text, float fontSize, float maxWidth) throws IOException {
+        String sanitized = sanitizeText(text);
+        if (sanitized.isEmpty()) {
+            return List.of();
+        }
+        if (textWidth(font, sanitized, fontSize) <= maxWidth) {
+            return List.of(sanitized);
+        }
+
+        List<String> lines = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        int offset = 0;
+        while (offset < sanitized.length()) {
+            int codePoint = sanitized.codePointAt(offset);
+            offset += Character.charCount(codePoint);
+            current.appendCodePoint(codePoint);
+            if (current.codePointCount(0, current.length()) == 1 || textWidth(font, current.toString(), fontSize) <= maxWidth) {
+                continue;
+            }
+            current.delete(current.length() - Character.charCount(codePoint), current.length());
+            lines.add(current.toString());
+            current.setLength(0);
+            current.appendCodePoint(codePoint);
+        }
+        if (!current.isEmpty()) {
+            lines.add(current.toString());
+        }
+        return lines;
+    }
+
+    private float textWidth(PDFont font, String text, float fontSize) throws IOException {
+        return font.getStringWidth(text) / 1000f * fontSize;
     }
 
     private String truncateText(PDFont font, String text, float fontSize, float maxWidth) throws IOException {
