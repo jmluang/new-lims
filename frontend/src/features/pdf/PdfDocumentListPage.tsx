@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, Clock, FileText, Loader2, PenLine, Pencil, Search, ShieldAlert, Trash2, XCircle } from 'lucide-react'
+import { CheckCircle2, Clock, Eye, FileText, Loader2, PenLine, Pencil, Search, ShieldAlert, Trash2, XCircle } from 'lucide-react'
 import { useState } from 'react'
 import { PermissionGate } from '../../components/app/PermissionGate'
 import { Button, DataTable, EmptyState, ErrorNotice, LoadingState, Modal, PageShell, PaginationControls, Panel } from '../system/shared'
@@ -180,10 +180,19 @@ export function PdfDocumentListPage() {
                     </div>
                   )}
                 </td>
-                <td className="whitespace-nowrap px-3 py-2 text-slate-700">{document.revisions.length} 个</td>
+                <td className="whitespace-nowrap px-3 py-2 text-slate-700">
+                  <a className="text-emerald-800 underline" href={`/pdf/documents/${encodeURIComponent(document.document_uuid)}`}>
+                    {document.revisions.length} 个版本
+                  </a>
+                </td>
                 <td className="whitespace-nowrap px-3 py-2 text-slate-700">{formatDateTime(document.created_at)}</td>
                 <td className="px-3 py-2">
                   <div className="flex justify-end gap-1">
+                    <a className="inline-flex min-h-9 items-center rounded-md px-3 text-slate-600 hover:bg-slate-100"
+                      title="查看版本与 PDF" aria-label={`查看 ${document.report_number} 的版本与 PDF`}
+                      href={`/pdf/documents/${encodeURIComponent(document.document_uuid)}`}>
+                      <Eye className="size-4" />
+                    </a>
                     <PermissionGate resource="pdf.workflow" action="create">
                       <Button
                         variant="ghost"
@@ -258,6 +267,11 @@ export function PdfDocumentListPage() {
                 {document.revisions.length} 个版本 · {formatDateTime(document.created_at)}
               </p>
               <div className="mt-2 flex flex-wrap gap-2">
+                <a className="inline-flex min-h-10 items-center gap-2 rounded-md border border-emerald-900/20 bg-white px-3 text-sm text-slate-700 hover:bg-slate-50"
+                  href={`/pdf/documents/${encodeURIComponent(document.document_uuid)}`}>
+                  <Eye className="size-4" />
+                  查看版本与 PDF
+                </a>
                 <PermissionGate resource="pdf.workflow" action="create">
                   <Button
                     variant="secondary"
