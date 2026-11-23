@@ -58,6 +58,13 @@ fingerprints, the RFC 3161 endpoint and policy OID, a least-privilege execution
 ledger account, and an absolute host path for durable execution results. Never
 put those values in a release directory or a shell profile.
 
+The execution-ledger JDBC URL must use
+`connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true`. Java deadlines
+are `Instant` values and the ledger CAS predicates compare them with MySQL
+`CURRENT_TIMESTAMP`; setting only `serverTimezone=UTC` converts client values
+but can leave the MySQL session on the host timezone, making a fresh execution
+deadline appear expired before the private-key boundary.
+
 `scripts/deploy-production.sh` invokes this renderer deployment automatically.
 Use `--skip-pdf-service` only for an intentional, temporary web-only rollback.
 
