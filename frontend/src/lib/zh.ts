@@ -221,6 +221,7 @@ export const textMap: Record<string, string> = {
   'Maker phone': '生产商电话',
   'Maker email': '生产商邮箱',
   'Client company': '委托单位',
+  'Order test items': '测试项目',
   'Order from': '委托开始',
   'Order to': '委托结束',
   'Standard library': '标准库',

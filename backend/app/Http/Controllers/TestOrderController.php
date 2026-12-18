@@ -26,7 +26,7 @@ class TestOrderController extends Controller
         $this->authorizePermission($request, 'test_orders.read', self::RESOURCE);
 
         $orders = $this->filteredQuery($request)
-            ->with(['standards', 'samples'])
+            ->with(['standards.standard.items', 'samples'])
             ->orderByDesc('id')
             ->paginate((int) $request->integer('per_page', 100));
 
@@ -46,7 +46,7 @@ class TestOrderController extends Controller
     {
         $this->authorizePermission($request, 'test_orders.read', self::RESOURCE, $testOrder);
 
-        return response()->json(['data' => $this->serializeOrder($testOrder->load(['standards', 'samples']))]);
+        return response()->json(['data' => $this->serializeOrder($testOrder->load(['standards.standard.items', 'samples']))]);
     }
 
     public function store(
@@ -78,7 +78,7 @@ class TestOrderController extends Controller
 
             $syncChildren->sync($testOrder, $standards, $samples);
 
-            return $testOrder->fresh(['standards', 'samples']);
+            return $testOrder->fresh(['standards.standard.items', 'samples']);
         });
 
         $auditLogger->record(
@@ -110,7 +110,7 @@ class TestOrderController extends Controller
         $samples = $payload['samples'] ?? [];
         unset($payload['standards'], $payload['samples']);
 
-        $before = $this->auditValues($testOrder->load(['standards', 'samples']));
+        $before = $this->auditValues($testOrder->load(['standards.standard.items', 'samples']));
 
         $testOrder = DB::transaction(function () use ($request, $testOrder, $payload, $hasStandards, $hasSamples, $standards, $samples, $syncChildren): TestOrder {
             if ($payload !== []) {
@@ -128,7 +128,7 @@ class TestOrderController extends Controller
                 );
             }
 
-            return $testOrder->fresh(['standards', 'samples']);
+            return $testOrder->fresh(['standards.standard.items', 'samples']);
         });
 
         $auditLogger->record(
@@ -147,7 +147,7 @@ class TestOrderController extends Controller
     {
         $this->authorizePermission($request, 'test_orders.delete', self::RESOURCE, $testOrder);
 
-        $before = $this->auditValues($testOrder->load(['standards', 'samples']));
+        $before = $this->auditValues($testOrder->load(['standards.standard.items', 'samples']));
         $testOrder->delete();
 
         $auditLogger->record(
@@ -533,6 +533,11 @@ class TestOrderController extends Controller
                 'report_language' => $standard->report_language,
                 'qualifications' => $standard->qualifications ?? [],
                 'requirement' => $standard->requirement,
+                'items' => ($standard->standard?->items ?? collect())->map(fn ($item): array => [
+                    'id' => $item->id,
+                    'item_no' => $item->item_no,
+                    'item_name' => $item->item_name,
+                ])->values(),
                 'sort_order' => $standard->sort_order,
             ])->values(),
             'samples' => $order->samples->map(fn ($sample): array => [
@@ -661,6 +666,6 @@ class TestOrderController extends Controller
 
     private function auditValues(TestOrder $order): array
     {
-        return $this->serializeOrder($order->loadMissing(['standards', 'samples']));
+        return $this->serializeOrder($order->loadMissing(['standards.standard.items', 'samples']));
     }
 }

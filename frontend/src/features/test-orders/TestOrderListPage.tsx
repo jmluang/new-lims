@@ -10,6 +10,12 @@ import { type ApiCollection, inputClass, localDateInputValue, paginationParams }
 import { fetchMessageRecipients, pushTestOrderMessage, type MessageRecipient } from '../messages/messages'
 import { TestOrderPrintButton } from './TestOrderPrintButton'
 
+export type TestOrderStandardItem = {
+  id: number
+  item_no: string
+  item_name: string
+}
+
 export type TestOrderStandard = {
   id: number
   standard_id?: number | null
@@ -18,6 +24,7 @@ export type TestOrderStandard = {
   report_language?: string | null
   qualifications?: string[]
   requirement?: string | null
+  items?: TestOrderStandardItem[]
   sort_order: number
 }
 
@@ -223,43 +230,54 @@ export function TestOrderListPage() {
                 <th className="px-3 py-2 font-medium">Order no</th>
                 <th className="px-3 py-2 font-medium">Contract no</th>
                 <th className="px-3 py-2 font-medium">Client company</th>
+                <th className="px-3 py-2 font-medium">Order test items</th>
                 <th className="px-3 py-2 font-medium">Order date</th>
                 <th className="px-3 py-2 font-medium">Sample status</th>
                 <th className="px-3 py-2 font-medium">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {orders.map((order) => (
-                <tr key={order.id}>
-                  <td className="px-3 py-3 text-sm font-medium text-slate-900">{order.order_no}</td>
-                  <td className="px-3 py-3 text-sm text-slate-700">{order.contract_no ?? '-'}</td>
-                  <td className="px-3 py-3 text-sm text-slate-700">{order.client_company}</td>
-                  <td className="px-3 py-3 text-sm text-slate-700">{order.order_date}</td>
-                  <td className="px-3 py-3 text-sm text-slate-700">
-                    <StatusBadge status={order.sample_status} />
-                  </td>
-                  <td className="px-3 py-3">
-                    <TestOrderActions order={order} onDelete={(target) => deleteOrder.mutate(target)} onNotify={startNotify} />
-                  </td>
-                </tr>
-              ))}
+              {orders.map((order) => {
+                const tone = testOrderRowTone(order)
+
+                return (
+                  <tr className={testOrderRowClass(tone)} data-tone={tone} key={order.id}>
+                    <td className="px-3 py-3 text-sm font-medium text-slate-900">{order.order_no}</td>
+                    <td className="px-3 py-3 text-sm text-slate-700">{order.contract_no ?? '-'}</td>
+                    <td className="px-3 py-3 text-sm text-slate-700">{order.client_company}</td>
+                    <td className="px-3 py-3 text-sm text-slate-700">{testOrderTestItems(order).join('、') || '-'}</td>
+                    <td className="px-3 py-3 text-sm text-slate-700">{order.order_date}</td>
+                    <td className="px-3 py-3 text-sm text-slate-700">
+                      <StatusBadge status={order.sample_status} />
+                    </td>
+                    <td className="px-3 py-3">
+                      <TestOrderActions order={order} onDelete={(target) => deleteOrder.mutate(target)} onNotify={startNotify} />
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </DataTable>
           <div className="space-y-3 md:hidden">
-            {orders.map((order) => (
-              <article className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm" key={order.id}>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <h2 className="truncate text-sm font-semibold text-slate-950">{order.order_no}</h2>
-                    <p className="truncate text-xs text-slate-500">{order.client_company}</p>
+            {orders.map((order) => {
+              const tone = testOrderRowTone(order)
+
+              return (
+                <article className={testOrderCardClass(tone)} data-tone={tone} key={order.id}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h2 className="truncate text-sm font-semibold text-slate-950">{order.order_no}</h2>
+                      <p className="truncate text-xs text-slate-500">{order.client_company}</p>
+                      <p className="mt-1 text-xs text-slate-500">{zhText('Order test items')}：{testOrderTestItems(order).join('、') || '-'}</p>
+                    </div>
+                    <StatusBadge status={order.sample_status} />
                   </div>
-                  <StatusBadge status={order.sample_status} />
-                </div>
-                <div className="mt-3">
-                  <TestOrderActions order={order} onDelete={(target) => deleteOrder.mutate(target)} onNotify={startNotify} />
-                </div>
-              </article>
-            ))}
+                  <div className="mt-3">
+                    <TestOrderActions order={order} onDelete={(target) => deleteOrder.mutate(target)} onNotify={startNotify} />
+                  </div>
+                </article>
+              )
+            })}
           </div>
         </>
       ) : null}
@@ -391,6 +409,69 @@ function TestOrderNotifyModal({
       </div>
     </Modal>
   )
+}
+
+export type TestOrderRowTone = 'danger' | 'warning' | 'default'
+
+export function testOrderRowTone(
+  order: Pick<TestOrder, 'planned_end_date' | 'sample_status'>,
+  today = new Date(),
+): TestOrderRowTone {
+  if (order.sample_status === 'completed') {
+    return 'default'
+  }
+
+  if (!order.planned_end_date) {
+    return 'default'
+  }
+
+  const tomorrowValue = localDateInputValue(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1))
+
+  if (order.planned_end_date <= tomorrowValue) {
+    return 'danger'
+  }
+
+  return 'default'
+}
+
+export function testOrderRowClass(tone: TestOrderRowTone) {
+  if (tone === 'danger') {
+    return 'bg-red-50 text-red-900 [&_td]:text-red-900 hover:bg-red-100/60'
+  }
+
+  if (tone === 'warning') {
+    return 'bg-amber-50 text-amber-900 [&_td]:text-amber-900 hover:bg-amber-100/60'
+  }
+
+  return ''
+}
+
+export function testOrderCardClass(tone: TestOrderRowTone) {
+  if (tone === 'danger') {
+    return 'rounded-lg border border-red-200 bg-red-50 p-4 shadow-sm'
+  }
+
+  if (tone === 'warning') {
+    return 'rounded-lg border border-amber-200 bg-amber-50 p-4 shadow-sm'
+  }
+
+  return 'rounded-lg border border-slate-200 bg-white p-4 shadow-sm'
+}
+
+export function testOrderTestItems(order: Pick<TestOrder, 'standards'>) {
+  const seen = new Set<string>()
+  const items: string[] = []
+
+  order.standards.forEach((standard) => {
+    standard.items?.forEach((item) => {
+      const name = (item.item_name || item.item_no || '').trim()
+      if (!name || seen.has(name)) return
+      seen.add(name)
+      items.push(name)
+    })
+  })
+
+  return items
 }
 
 function cleanParams(filters: Record<string, string | number>) {

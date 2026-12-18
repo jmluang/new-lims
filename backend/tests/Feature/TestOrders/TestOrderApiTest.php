@@ -5,6 +5,7 @@ namespace Tests\Feature\TestOrders;
 use App\Models\Customer;
 use App\Models\CustomerContact;
 use App\Models\Standard;
+use App\Models\StandardItem;
 use App\Models\TestOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -189,6 +190,48 @@ class TestOrderApiTest extends TestCase
             ->assertJsonPath('meta.per_page', 100)
             ->assertJsonPath('data.0.id', $newer->id)
             ->assertJsonPath('data.1.id', $older->id);
+    }
+
+    public function test_list_includes_standard_library_items_for_every_execution_standard(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-05-07 09:00:00'));
+        $admin = $this->userWithPermissions($this->managerPermissions());
+        $customer = Customer::query()->create(['name' => '中山市XXX有限公司', 'status' => 'active']);
+        $first = $this->standard();
+        $second = Standard::query()->create([
+            'std_no' => 'GB/T 17743-2021',
+            'chinese_name' => '电气照明和类似设备的无线电骚扰特性的限值和测量方法',
+            'status' => 'active',
+        ]);
+        StandardItem::query()->create(['standard_id' => $first->id, 'item_no' => '1', 'item_name' => '接地电阻']);
+        StandardItem::query()->create(['standard_id' => $first->id, 'item_no' => '2', 'item_name' => '绝缘电阻']);
+        StandardItem::query()->create(['standard_id' => $second->id, 'item_no' => '1', 'item_name' => '耐压测试']);
+
+        $payload = $this->payload($customer, $first);
+        $payload['standards'] = [
+            [
+                'standard_id' => $first->id,
+                'standard_code' => $first->std_no,
+                'standard_name' => $first->chinese_name,
+                'requirement' => '不应作为列表测试项目',
+            ],
+            [
+                'standard_id' => $second->id,
+                'standard_code' => $second->std_no,
+                'standard_name' => $second->chinese_name,
+                'requirement' => '也不应作为列表测试项目',
+            ],
+        ];
+
+        $orderId = $this->postJsonAs($admin, '/api/test-orders', $payload)->assertCreated()->json('data.id');
+
+        $this->getJsonAs($admin, '/api/test-orders')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $orderId)
+            ->assertJsonCount(2, 'data.0.standards')
+            ->assertJsonPath('data.0.standards.0.items.0.item_name', '接地电阻')
+            ->assertJsonPath('data.0.standards.0.items.1.item_name', '绝缘电阻')
+            ->assertJsonPath('data.0.standards.1.items.0.item_name', '耐压测试');
     }
 
     public function test_sample_options_requires_receive_permission_and_returns_minimal_rows(): void
