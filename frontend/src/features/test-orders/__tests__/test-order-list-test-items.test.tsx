@@ -26,10 +26,31 @@ vi.mock('../../../lib/api', () => ({
 }))
 
 describe('test order list test items', () => {
-  it('collects unique test items from every execution standard library entry', () => {
+  it('shows the standard library label for every execution standard', () => {
     const order = testOrder()
 
-    expect(testOrderTestItems(order)).toEqual(['接地电阻', '绝缘电阻', '外观检查'])
+    expect(testOrderTestItems(order)).toEqual([
+      'GB/T 7000.1-2023 灯具 第1部分',
+      'GB/T 17743-2021 电磁兼容',
+    ])
+  })
+
+  it('offers all seven sample statuses in the list filter', () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    queryClient.setQueryData(
+      ['test-orders', { search: '', sample_status: '', client_company: '', order_date_from: '', order_date_to: '' }, 1, 100],
+      { data: [], meta: { current_page: 1, per_page: 100, total: 0 } },
+    )
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={queryClient}>
+        <TestOrderListPage />
+      </QueryClientProvider>,
+    )
+
+    for (const label of ['未收样', '部分收样', '已收样', '检测中', '委外检测', '已完成', '已打印']) {
+      expect(html).toContain(label)
+    }
   })
 
   it('shows the test items column right after the client company', () => {
@@ -46,7 +67,15 @@ describe('test order list test items', () => {
     )
 
     expect(html).toContain('测试项目')
-    expect(html).toContain('接地电阻、绝缘电阻、外观检查')
+    expect(html).toContain('GB/T 7000.1-2023 灯具 第1部分')
+    expect(html).toContain('GB/T 17743-2021 电磁兼容')
+    expect(html).toContain('title="GB/T 7000.1-2023 灯具 第1部分"')
+    expect(html).toContain('title="GB/T 17743-2021 电磁兼容"')
+    expect(html).toContain('truncate')
+    expect(html).toContain('bg-slate-100/80')
+    expect(html).toContain('whitespace-nowrap')
+    expect(html).not.toContain('接地电阻')
+    expect(html).not.toContain('不应作为测试项目')
     expect(html.indexOf('委托单位')).toBeLessThan(html.indexOf('测试项目'))
     expect(html.indexOf('测试项目')).toBeLessThan(html.indexOf('委托日期'))
   })

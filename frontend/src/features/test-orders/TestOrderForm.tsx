@@ -156,7 +156,7 @@ export function TestOrderForm({
           </Field>
           <Field label="Sample status">
             <select className={inputClass} {...form.register('sample_status')}>
-              {['not_received', 'partially_received', 'received', 'testing', 'completed'].map((value) => (
+              {['not_received', 'partially_received', 'received', 'testing', 'outsourced', 'completed', 'printed'].map((value) => (
                 <option value={value} key={value}>
                   {zhText(value)}
                 </option>

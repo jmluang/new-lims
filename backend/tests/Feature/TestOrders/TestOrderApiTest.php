@@ -234,6 +234,28 @@ class TestOrderApiTest extends TestCase
             ->assertJsonPath('data.0.standards.1.items.0.item_name', '耐压测试');
     }
 
+    public function test_sample_status_accepts_outsourced_and_printed(): void
+    {
+        $admin = $this->userWithPermissions($this->managerPermissions());
+        $order = TestOrder::query()->create([
+            'order_no' => 'ORDER-STATUS',
+            'contract_no' => 'CONTRACT-STATUS',
+            'order_date' => '2026-05-07',
+            'urgency' => 'normal',
+            'client_company' => '中山市状态客户',
+            'sample_status' => 'not_received',
+        ]);
+
+        foreach (['not_received', 'partially_received', 'received', 'testing', 'outsourced', 'completed', 'printed'] as $status) {
+            $this->putJsonAs($admin, "/api/test-orders/{$order->id}", ['sample_status' => $status])
+                ->assertOk()
+                ->assertJsonPath('data.sample_status', $status);
+        }
+
+        $this->putJsonAs($admin, "/api/test-orders/{$order->id}", ['sample_status' => 'invalid'])
+            ->assertUnprocessable();
+    }
+
     public function test_sample_options_requires_receive_permission_and_returns_minimal_rows(): void
     {
         Carbon::setTestNow(Carbon::parse('2026-05-07 09:00:00'));

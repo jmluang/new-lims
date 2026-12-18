@@ -406,7 +406,9 @@ const sampleStatusOptions = [
   { value: 'partially_received', label: '部分收样' },
   { value: 'received', label: '已收样' },
   { value: 'testing', label: '检测中' },
+  { value: 'outsourced', label: '委外检测' },
   { value: 'completed', label: '已完成' },
+  { value: 'printed', label: '已打印' },
 ]
 
 const reportLanguageOptions = [

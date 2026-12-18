@@ -35,8 +35,9 @@ describe('test order list end-date highlight', () => {
     expect(testOrderRowTone({ planned_end_date: '2026-06-30', sample_status: 'testing' }, today)).toBe('default')
   })
 
-  it('does not highlight completed orders or orders without a planned end date', () => {
+  it('does not highlight completed or printed orders, or orders without a planned end date', () => {
     expect(testOrderRowTone({ planned_end_date: '2026-06-01', sample_status: 'completed' }, today)).toBe('default')
+    expect(testOrderRowTone({ planned_end_date: '2026-06-01', sample_status: 'printed' }, today)).toBe('default')
     expect(testOrderRowTone({ planned_end_date: null, sample_status: 'testing' }, today)).toBe('default')
   })
 

@@ -441,7 +441,7 @@ class TestOrderController extends Controller
             'delivery_method' => ['nullable', 'string', 'max:255'],
             'outsourcing_option' => ['nullable', 'string', 'max:255'],
             'remark' => ['nullable', 'string'],
-            'sample_status' => ['nullable', 'in:not_received,partially_received,received,testing,completed'],
+            'sample_status' => ['nullable', 'in:not_received,partially_received,received,testing,outsourced,completed,printed'],
             'address_lab_name' => ['nullable', 'string', 'max:255'],
             'address_contact' => ['nullable', 'string', 'max:255'],
             'address_detail' => ['nullable', 'string', 'max:255'],

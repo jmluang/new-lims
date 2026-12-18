@@ -128,7 +128,7 @@ class ReceiveSamples
                 }
             }
 
-            if (! in_array($testOrder->sample_status, ['testing', 'completed'], true)) {
+            if (! in_array($testOrder->sample_status, ['testing', 'outsourced', 'completed', 'printed'], true)) {
                 $testOrder->update(['sample_status' => $hasRemainingSamples ? 'partially_received' : 'received']);
             }
 

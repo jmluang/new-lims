@@ -66,7 +66,7 @@ export const testOrderSchema = z.object({
   outsourcing_option: z.string().optional(),
   sample_return: z.enum(sampleReturnOptions).optional().or(z.literal('')),
   remark: z.string().optional(),
-  sample_status: z.enum(['not_received', 'partially_received', 'received', 'testing', 'completed']),
+  sample_status: z.enum(['not_received', 'partially_received', 'received', 'testing', 'outsourced', 'completed', 'printed']),
   address_lab_name: z.string().optional(),
   address_contact: z.string().optional(),
   address_detail: z.string().optional(),

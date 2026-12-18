@@ -5,6 +5,8 @@ namespace Tests\Feature\TestOrders;
 use App\Models\Customer;
 use App\Models\PublicSubmissionPhotoUpload;
 use App\Models\PublicTestOrderSubmission;
+use App\Models\Standard;
+use App\Models\StandardItem;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -318,6 +320,81 @@ class PublicTestOrderSubmissionTest extends TestCase
         ]);
     }
 
+    public function test_accepted_public_submission_order_can_be_filtered_and_edited_with_standard_items_and_new_statuses(): void
+    {
+        $this->customer();
+        $standard = Standard::query()->create([
+            'std_no' => 'GB/T 7000.1-2023',
+            'chinese_name' => '灯具 第1部分：一般要求与试验',
+            'status' => 'active',
+        ]);
+        StandardItem::query()->create(['standard_id' => $standard->id, 'item_no' => '1', 'item_name' => '接地电阻']);
+        StandardItem::query()->create(['standard_id' => $standard->id, 'item_no' => '2', 'item_name' => '绝缘电阻']);
+
+        $submissionId = $this->postJson('/api/public/test-order-submissions', $this->payload())
+            ->assertCreated()
+            ->json('data.id');
+        $reviewer = $this->userWithPermissions([
+            'test_orders.read',
+            'test_orders.create',
+            'test_orders.update',
+            'test_order_standards.read',
+            'test_order_standards.create',
+            'test_order_standards.update',
+            'test_order_standards.delete',
+            'test_order_samples.read',
+            'test_order_samples.create',
+            'test_order_samples.update',
+            'test_order_samples.delete',
+        ]);
+
+        $orderId = $this->postJsonAs($reviewer, "/api/public-test-order-submissions/{$submissionId}/accept")
+            ->assertCreated()
+            ->assertJsonPath('data.test_order.sample_status', 'not_received')
+            ->json('data.test_order.id');
+
+        $this->getJsonAs($reviewer, '/api/test-orders?sample_status=not_received')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $orderId)
+            ->assertJsonPath('data.0.standards', []);
+
+        $this->putJsonAs($reviewer, "/api/test-orders/{$orderId}", [
+            'sample_status' => 'outsourced',
+            'planned_end_date' => '2026-06-26',
+            'standards' => [[
+                'standard_id' => $standard->id,
+                'standard_code' => $standard->std_no,
+                'standard_name' => $standard->chinese_name,
+                'report_language' => 'zh',
+                'qualifications' => ['CMA'],
+            ]],
+        ])->assertOk()
+            ->assertJsonPath('data.sample_status', 'outsourced')
+            ->assertJsonPath('data.planned_end_date', '2026-06-26')
+            ->assertJsonPath('data.standards.0.items.0.item_name', '接地电阻')
+            ->assertJsonPath('data.standards.0.items.1.item_name', '绝缘电阻');
+
+        $this->getJsonAs($reviewer, '/api/test-orders?sample_status=outsourced')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $orderId)
+            ->assertJsonPath('data.0.planned_end_date', '2026-06-26')
+            ->assertJsonPath('data.0.standards.0.items.0.item_name', '接地电阻');
+
+        $this->putJsonAs($reviewer, "/api/test-orders/{$orderId}", ['sample_status' => 'printed'])
+            ->assertOk()
+            ->assertJsonPath('data.sample_status', 'printed');
+
+        $this->getJsonAs($reviewer, '/api/test-orders?sample_status=printed')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $orderId);
+
+        $this->getJsonAs($reviewer, '/api/test-orders?sample_status=testing')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+    }
+
     public function test_public_submission_rejects_unbounded_sample_rows(): void
     {
         $payload = $this->payload([
@@ -506,5 +583,19 @@ class PublicTestOrderSubmissionTest extends TestCase
         Sanctum::actingAs($user);
 
         return $this->postJson($uri, $data);
+    }
+
+    private function getJsonAs(User $user, string $uri)
+    {
+        Sanctum::actingAs($user);
+
+        return $this->getJson($uri);
+    }
+
+    private function putJsonAs(User $user, string $uri, array $data = [])
+    {
+        Sanctum::actingAs($user);
+
+        return $this->putJson($uri, $data);
     }
 }

@@ -35,6 +35,13 @@ describe('test order form', () => {
     expect(parsed.success).toBe(false)
   })
 
+  it('accepts all seven commission order sample statuses', () => {
+    for (const status of ['not_received', 'partially_received', 'received', 'testing', 'outsourced', 'completed', 'printed']) {
+      expect(testOrderSchema.shape.sample_status.safeParse(status).success).toBe(true)
+    }
+    expect(testOrderSchema.shape.sample_status.safeParse('invalid').success).toBe(false)
+  })
+
   it('normalizes dynamic child rows without losing stable ids', () => {
     const payload = normalizeTestOrderPayload({
       ...baseValues(),

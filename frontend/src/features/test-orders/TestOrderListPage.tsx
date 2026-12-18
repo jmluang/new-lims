@@ -77,7 +77,7 @@ export type TestOrder = {
   outsourcing_option?: string | null
   sample_return?: 'return' | 'destroy' | null
   remark?: string | null
-  sample_status: 'not_received' | 'partially_received' | 'received' | 'testing' | 'completed'
+  sample_status: 'not_received' | 'partially_received' | 'received' | 'testing' | 'outsourced' | 'completed' | 'printed'
   address_lab_name?: string | null
   address_contact?: string | null
   address_detail?: string | null
@@ -199,7 +199,7 @@ export function TestOrderListPage() {
           <Field label="Sample status">
             <select className={inputClass} value={filters.sample_status} onChange={(event) => setFilters({ ...filters, sample_status: event.target.value })}>
               <option value="">{zhText('All')}</option>
-              {['not_received', 'partially_received', 'received', 'testing', 'completed'].map((status) => (
+              {['not_received', 'partially_received', 'received', 'testing', 'outsourced', 'completed', 'printed'].map((status) => (
                 <option value={status} key={status}>
                   {zhText(status)}
                 </option>
@@ -232,22 +232,25 @@ export function TestOrderListPage() {
                 <th className="px-3 py-2 font-medium">Client company</th>
                 <th className="px-3 py-2 font-medium">Order test items</th>
                 <th className="px-3 py-2 font-medium">Order date</th>
-                <th className="px-3 py-2 font-medium">Sample status</th>
+                <th className="w-px whitespace-nowrap px-3 py-2 font-medium">Sample status</th>
                 <th className="px-3 py-2 font-medium">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {orders.map((order) => {
                 const tone = testOrderRowTone(order)
+                const testItems = testOrderTestItems(order)
 
                 return (
                   <tr className={testOrderRowClass(tone)} data-tone={tone} key={order.id}>
                     <td className="px-3 py-3 text-sm font-medium text-slate-900">{order.order_no}</td>
                     <td className="px-3 py-3 text-sm text-slate-700">{order.contract_no ?? '-'}</td>
                     <td className="px-3 py-3 text-sm text-slate-700">{order.client_company}</td>
-                    <td className="px-3 py-3 text-sm text-slate-700">{testOrderTestItems(order).join('、') || '-'}</td>
-                    <td className="px-3 py-3 text-sm text-slate-700">{order.order_date}</td>
                     <td className="px-3 py-3 text-sm text-slate-700">
+                      <TestOrderTestItemsCell items={testItems} />
+                    </td>
+                    <td className="px-3 py-3 text-sm text-slate-700">{order.order_date}</td>
+                    <td className="whitespace-nowrap px-3 py-3 text-sm text-slate-700">
                       <StatusBadge status={order.sample_status} />
                     </td>
                     <td className="px-3 py-3">
@@ -261,6 +264,7 @@ export function TestOrderListPage() {
           <div className="space-y-3 md:hidden">
             {orders.map((order) => {
               const tone = testOrderRowTone(order)
+              const testItems = testOrderTestItems(order)
 
               return (
                 <article className={testOrderCardClass(tone)} data-tone={tone} key={order.id}>
@@ -268,7 +272,9 @@ export function TestOrderListPage() {
                     <div className="min-w-0">
                       <h2 className="truncate text-sm font-semibold text-slate-950">{order.order_no}</h2>
                       <p className="truncate text-xs text-slate-500">{order.client_company}</p>
-                      <p className="mt-1 text-xs text-slate-500">{zhText('Order test items')}：{testOrderTestItems(order).join('、') || '-'}</p>
+                      <div className="mt-1 text-xs text-slate-500">
+                        {zhText('Order test items')}：<TestOrderTestItemsCell items={testItems} compact />
+                      </div>
                     </div>
                     <StatusBadge status={order.sample_status} />
                   </div>
@@ -411,13 +417,41 @@ function TestOrderNotifyModal({
   )
 }
 
+function TestOrderTestItemsCell({ items, compact = false }: { items: string[]; compact?: boolean }) {
+  if (items.length === 0) {
+    return <>-</>
+  }
+
+  const visibleItems = items.slice(0, 2)
+  const hiddenCount = items.length - visibleItems.length
+
+  return (
+    <span className={compact ? 'inline-flex max-w-full flex-col items-start gap-1 align-top' : 'flex w-48 max-w-[12rem] flex-col items-start gap-1'}>
+      {visibleItems.map((item) => (
+        <span
+          className="block max-w-full truncate rounded-md border border-slate-200 bg-slate-100/80 px-2 py-0.5 text-xs font-medium text-slate-700"
+          key={item}
+          title={item}
+        >
+          {item}
+        </span>
+      ))}
+      {hiddenCount > 0 ? (
+        <span className="text-xs text-slate-500" title={items.slice(visibleItems.length).join('\n')}>
+          还有 {hiddenCount} 个标准
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
 export type TestOrderRowTone = 'danger' | 'warning' | 'default'
 
 export function testOrderRowTone(
   order: Pick<TestOrder, 'planned_end_date' | 'sample_status'>,
   today = new Date(),
 ): TestOrderRowTone {
-  if (order.sample_status === 'completed') {
+  if (order.sample_status === 'completed' || order.sample_status === 'printed') {
     return 'default'
   }
 
@@ -463,12 +497,10 @@ export function testOrderTestItems(order: Pick<TestOrder, 'standards'>) {
   const items: string[] = []
 
   order.standards.forEach((standard) => {
-    standard.items?.forEach((item) => {
-      const name = (item.item_name || item.item_no || '').trim()
-      if (!name || seen.has(name)) return
-      seen.add(name)
-      items.push(name)
-    })
+    const label = [standard.standard_code, standard.standard_name].filter(Boolean).join(' ').trim()
+    if (!label || seen.has(label)) return
+    seen.add(label)
+    items.push(label)
   })
 
   return items
