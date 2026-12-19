@@ -87,8 +87,9 @@ The script:
 
 1. uploads committed source to a new temporary release directory;
 2. links the existing shared `.env` and `storage` (they are never uploaded);
-3. runs `composer install`, builds the React app, and publishes it to
-   `backend/public/app`;
+3. builds the React app locally with `npm ci` + `npm run build`, uploads the
+   built bundles (`frontend/dist` and `backend/public/app`), and runs
+   `composer install` on the server;
 4. atomically changes `current` to the new commit directory;
 5. removes ignored local Laravel cache artifacts, then refreshes the caches
    through the stable `current` path with CLI OPcache disabled, in a fresh

@@ -71,6 +71,7 @@ git diff --cached --quiet || die 'working tree has staged changes; commit them f
 
 command -v ssh >/dev/null || die 'ssh is required'
 command -v rsync >/dev/null || die 'rsync is required'
+command -v npm >/dev/null || die 'npm is required to build the frontend locally'
 
 release_sha="$(git rev-parse HEAD)"
 deploy_host="${DEPLOY_HOST:-$DEFAULT_HOST}"
@@ -143,13 +144,19 @@ rsync_excludes=(
   --exclude='backend/vendor/'
   --exclude='backend/node_modules/'
   --exclude='backend/bootstrap/cache/*.php'
-  --exclude='backend/public/app/'
   --exclude='backend/public/storage'
   --exclude='frontend/node_modules/'
-  --exclude='frontend/dist/'
+  # frontend/dist and backend/public/app are built locally before upload and
+  # intentionally included in the release; the server no longer runs npm.
 )
 
 printf 'Release: %s\nTarget:  %s:%s\n' "$release_sha" "$target" "$deploy_root"
+
+printf '%s\n' 'Building frontend locally...'
+npm --prefix "$repo_root/frontend" ci
+npm --prefix "$repo_root/frontend" run build
+[[ -f "$repo_root/backend/public/app/index.html" ]] || die 'local Laravel-targeted frontend build did not create backend/public/app/index.html'
+[[ -d "$repo_root/frontend/dist/assets" ]] || die 'local frontend preview build did not create frontend/dist/assets'
 
 if ((dry_run)); then
   printf '%s\n' 'Dry run: validating SSH access and showing the upload delta only.'
@@ -236,14 +243,10 @@ sudo ln -s "$shared_backend/storage/app/public" "$backend_dir/public/storage"
 sudo -u "$deploy_user" "$php_bin" "$composer_bin" --working-dir="$backend_dir" install \
   --no-dev --prefer-dist --optimize-autoloader --no-interaction
 
-sudo -u "$deploy_user" npm --prefix "$frontend_dir" ci
-sudo -u "$deploy_user" npm --prefix "$frontend_dir" run build
-# `npm run build` produces two bundles: the default `dist/` output used for
-# local preview, then the Laravel-targeted bundle via vite.backend.config.ts.
-# The latter is already written to public/app with base `/app/`.  Copying
-# `dist/` over it replaces that HTML with the preview build's, whose asset URLs
-# are `/assets/...`; Nginx resolves those under public/, where the files do not
-# exist, so the whole app 404s on its own bundle.
+# The frontend bundles are built locally by this script and uploaded in the
+# release.  `npm run build` produces the preview bundle in frontend/dist and
+# the Laravel-targeted bundle in backend/public/app (base `/app/`).  Copying
+# `dist/` over public/app would break asset URLs, so keep them separate.
 test -f "$backend_dir/public/app/index.html" \
   || fail 'Laravel-targeted frontend build did not create public/app/index.html'
 sudo chown -R "$deploy_user:$deploy_group" "$backend_dir/public/app"
