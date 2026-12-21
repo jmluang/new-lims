@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { Download, Edit3, Eye, Plus, Search, Send, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { ChevronDown, Download, Edit3, Eye, Loader2, Plus, Search, Send, Trash2 } from 'lucide-react'
+import { useRef, useState } from 'react'
 import { PermissionGate } from '../../components/app/PermissionGate'
 import { api } from '../../lib/api'
 import { zhText } from '../../lib/zh'
+import { showToast, updateToast } from '../../lib/toast'
 import { Button, DataTable, EmptyState, ErrorNotice, Field, LoadingState, Modal, PageShell, PaginationControls, Panel, StatusBadge } from '../system/shared'
-import { type ApiCollection, inputClass, localDateInputValue, paginationParams } from '../system/utils'
+import { type ApiCollection, errorMessage, inputClass, localDateInputValue, paginationParams } from '../system/utils'
 import { fetchMessageRecipients, pushTestOrderMessage, type MessageRecipient } from '../messages/messages'
 import { TestOrderPrintButton } from './TestOrderPrintButton'
 
@@ -109,6 +110,34 @@ const emptyFilters: TestOrderFilters = {
   order_date_to: '',
 }
 
+const sampleStatuses: TestOrder['sample_status'][] = ['not_received', 'partially_received', 'received', 'testing', 'outsourced', 'completed', 'printed']
+
+function TestOrderSampleStatusSelect({ order, pending, onChange }: {
+  order: TestOrder
+  pending: boolean
+  onChange: (status: TestOrder['sample_status']) => void
+}) {
+  return (
+    <PermissionGate resource="test_orders" action="update" fallback={<StatusBadge status={order.sample_status} />}>
+      <span className={`relative inline-flex shrink-0 items-center gap-1 rounded-md p-1 transition-colors focus-within:ring-2 focus-within:ring-emerald-500 ${pending ? 'opacity-60' : 'hover:bg-white/70'}`}>
+        <StatusBadge status={order.sample_status} />
+        {pending ? <Loader2 className="size-3.5 animate-spin text-slate-500" aria-hidden="true" /> : <ChevronDown className="size-3.5 text-slate-500" aria-hidden="true" />}
+        <select
+          aria-label={`${order.order_no} 样品状态`}
+          aria-busy={pending}
+          title={pending ? '正在保存样品状态' : '点击修改样品状态，选择后自动保存'}
+          className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-wait"
+          value={order.sample_status}
+          disabled={pending}
+          onChange={event => onChange(event.target.value as TestOrder['sample_status'])}
+        >
+          {sampleStatuses.map(status => <option key={status} value={status}>{zhText(status)}</option>)}
+        </select>
+      </span>
+    </PermissionGate>
+  )
+}
+
 export function TestOrderListPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -117,6 +146,8 @@ export function TestOrderListPage() {
   const [perPage, setPerPage] = useState(100)
   const [notifyOrder, setNotifyOrder] = useState<TestOrder | null>(null)
   const [recipientUserId, setRecipientUserId] = useState('')
+  const savingStatusIds = useRef(new Set<number>())
+  const [pendingStatusIds, setPendingStatusIds] = useState(new Set<number>())
   const ordersQuery = useQuery({
     queryKey: ['test-orders', filters, page, perPage],
     queryFn: async () => {
@@ -147,6 +178,36 @@ export function TestOrderListPage() {
     },
   })
   const orders = ordersQuery.data?.data ?? []
+
+  async function saveSampleStatus(order: TestOrder, status: TestOrder['sample_status']) {
+    if (status === order.sample_status || savingStatusIds.current.has(order.id)) return
+    savingStatusIds.current.add(order.id)
+    setPendingStatusIds(new Set(savingStatusIds.current))
+    const toastId = showToast({ variant: 'loading', title: '正在保存样品状态', description: order.order_no })
+    try {
+      const response = await api.put<{ data: TestOrder }>(`/api/test-orders/${order.id}`, { sample_status: status })
+      const saved = response.data.data
+      // Prevent an older list response from overwriting the confirmed status.
+      await queryClient.cancelQueries({ queryKey: ['test-orders'] })
+      queryClient.setQueriesData<ApiCollection<TestOrder>>({ queryKey: ['test-orders'] }, current => current ? {
+        ...current,
+        data: current.data.map(row => row.id === saved.id ? { ...row, sample_status: saved.sample_status } : row),
+      } : current)
+      queryClient.setQueryData(['test-order', saved.id], { data: saved })
+      updateToast(toastId, { variant: 'success', title: '样品状态已保存', description: `${order.order_no} · ${zhText(saved.sample_status)}` })
+      // Refresh failures must not be reported as a failed save after the server accepted it.
+      await Promise.allSettled([
+        queryClient.invalidateQueries({ queryKey: ['test-orders'] }),
+        queryClient.invalidateQueries({ queryKey: ['test-order', saved.id], exact: true }),
+        queryClient.invalidateQueries({ queryKey: ['test-order-history', saved.id], exact: true }),
+      ])
+    } catch (error) {
+      updateToast(toastId, { variant: 'error', title: '样品状态保存失败', description: `${order.order_no} · ${errorMessage(error, '请稍后重试')}` })
+    } finally {
+      savingStatusIds.current.delete(order.id)
+      setPendingStatusIds(new Set(savingStatusIds.current))
+    }
+  }
 
   async function exportOrders() {
     const response = await api.get<{ headers: string[]; data: Record<string, unknown>[] }>('/api/test-orders/export', {
@@ -251,7 +312,7 @@ export function TestOrderListPage() {
                     </td>
                     <td className="px-3 py-3 text-sm text-slate-700">{order.order_date}</td>
                     <td className="whitespace-nowrap px-3 py-3 text-sm text-slate-700">
-                      <StatusBadge status={order.sample_status} />
+                      <TestOrderSampleStatusSelect order={order} pending={pendingStatusIds.has(order.id)} onChange={status => void saveSampleStatus(order, status)} />
                     </td>
                     <td className="px-3 py-3">
                       <TestOrderActions order={order} onDelete={(target) => deleteOrder.mutate(target)} onNotify={startNotify} />
@@ -276,7 +337,7 @@ export function TestOrderListPage() {
                         {zhText('Order test items')}：<TestOrderTestItemsCell items={testItems} compact />
                       </div>
                     </div>
-                    <StatusBadge status={order.sample_status} />
+                    <TestOrderSampleStatusSelect order={order} pending={pendingStatusIds.has(order.id)} onChange={status => void saveSampleStatus(order, status)} />
                   </div>
                   <div className="mt-3">
                     <TestOrderActions order={order} onDelete={(target) => deleteOrder.mutate(target)} onNotify={startNotify} />

@@ -234,6 +234,32 @@ class TestOrderApiTest extends TestCase
             ->assertJsonPath('data.0.standards.1.items.0.item_name', '耐压测试');
     }
 
+    public function test_status_only_update_preserves_order_children_and_records_audit(): void
+    {
+        $manager = $this->userWithPermissions($this->managerPermissions());
+        $customer = Customer::query()->create(['name' => '状态修改客户', 'status' => 'active']);
+        $created = $this->postJsonAs($manager, '/api/test-orders', $this->payload($customer, $this->standard()))
+            ->assertCreated()->json('data');
+        $editor = $this->userWithPermissions(['test_orders.update']);
+
+        $saved = $this->putJsonAs($editor, "/api/test-orders/{$created['id']}", ['sample_status' => 'testing'])
+            ->assertOk()->assertJsonPath('data.sample_status', 'testing')->json('data');
+
+        foreach (['client_company', 'client_phone', 'manufacturer_company', 'contract_no', 'standards', 'samples'] as $field) {
+            $this->assertSame($created[$field], $saved[$field], "Status-only update changed {$field}");
+        }
+        $this->assertDatabaseHas('test_orders', ['id' => $created['id'], 'updated_by' => $editor->id]);
+        $audit = \App\Models\AuditLog::query()->where('action', 'test_orders.update')
+            ->where('subject_id', (string) $created['id'])->latest('id')->firstOrFail();
+        $this->assertSame('not_received', $audit->before_values['sample_status']);
+        $this->assertSame('testing', $audit->after_values['sample_status']);
+
+        $reader = $this->userWithPermissions(['test_orders.read']);
+        $this->putJsonAs($reader, "/api/test-orders/{$created['id']}", ['sample_status' => 'completed'])
+            ->assertForbidden();
+        $this->assertDatabaseHas('test_orders', ['id' => $created['id'], 'sample_status' => 'testing']);
+    }
+
     public function test_sample_status_accepts_outsourced_and_printed(): void
     {
         $admin = $this->userWithPermissions($this->managerPermissions());
