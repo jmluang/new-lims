@@ -11,7 +11,9 @@ use App\Services\TestOrders\SyncTestOrderChildren;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class PublicTestOrderSubmissionReviewController extends Controller
 {
@@ -110,6 +112,8 @@ class PublicTestOrderSubmissionReviewController extends Controller
                 'client_address' => $submission->client_address,
                 'client_contact' => $submission->client_contact,
                 'client_phone' => $submission->client_phone,
+                'manufacturer_company' => $submission->manufacturer_company,
+                'manufacturer_address' => $submission->manufacturer_address,
                 'sample_status' => 'not_received',
                 'report_forms' => ['formal_report', 'electronic_report'],
                 'delivery_method' => 'self_pick',
@@ -255,6 +259,63 @@ class PublicTestOrderSubmissionReviewController extends Controller
         return response()->json(['data' => $this->serializeSubmission($submission)]);
     }
 
+    public function signature(Request $request, PublicTestOrderSubmission $publicTestOrderSubmission): BinaryFileResponse
+    {
+        $this->authorizePermission($request, 'test_orders.read', 'test_orders');
+        $path = $publicTestOrderSubmission->confirmation_signature_path;
+
+        return $this->submissionFile($publicTestOrderSubmission, is_string($path) ? $path : null);
+    }
+
+    public function samplePhoto(
+        Request $request,
+        PublicTestOrderSubmission $publicTestOrderSubmission,
+        int $sampleIndex,
+        int $photoIndex,
+    ): BinaryFileResponse {
+        $this->authorizePermission($request, 'test_orders.read', 'test_orders');
+        $photos = $publicTestOrderSubmission->samples[$sampleIndex]['photos'] ?? [];
+        $path = is_array($photos[$photoIndex] ?? null) ? ($photos[$photoIndex]['path'] ?? null) : null;
+
+        return $this->submissionFile($publicTestOrderSubmission, is_string($path) ? $path : null);
+    }
+
+    private function submissionFile(PublicTestOrderSubmission $submission, ?string $path): BinaryFileResponse
+    {
+        $prefix = "public-test-order-submissions/{$submission->id}/";
+        abort_unless(
+            is_string($path) && str_starts_with($path, $prefix) && ! str_contains($path, '..') && Storage::disk('local')->exists($path),
+            404,
+        );
+
+        return response()->file(Storage::disk('local')->path($path));
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function serializeSamples(PublicTestOrderSubmission $submission): array
+    {
+        return collect($submission->samples ?? [])
+            ->values()
+            ->map(function (mixed $sample, int $index) use ($submission): array {
+                $row = is_array($sample) ? $sample : [];
+                $photos = collect($row['photos'] ?? [])
+                    ->values()
+                    ->map(fn (mixed $photo, int $photoIndex): array => [
+                        'url' => "/api/public-test-order-submissions/{$submission->id}/samples/{$index}/photos/{$photoIndex}",
+                    ])
+                    ->all();
+                unset($row['photos']);
+
+                return [
+                    ...$row,
+                    'photos' => $photos,
+                ];
+            })
+            ->all();
+    }
+
     private function ensurePending(PublicTestOrderSubmission $submission): void
     {
         if ($submission->status !== 'pending') {
@@ -287,7 +348,12 @@ class PublicTestOrderSubmissionReviewController extends Controller
             'client_address' => $submission->client_address,
             'client_contact' => $submission->client_contact,
             'client_phone' => $submission->client_phone,
-            'samples' => $submission->samples ?? [],
+            'manufacturer_company' => $submission->manufacturer_company,
+            'manufacturer_address' => $submission->manufacturer_address,
+            'signature_url' => filled($submission->confirmation_signature_path)
+                ? "/api/public-test-order-submissions/{$submission->id}/signature"
+                : null,
+            'samples' => $this->serializeSamples($submission),
             'samples_count' => count($submission->samples ?? []),
             'status' => $submission->status,
             'matched_customer' => $submission->status === 'pending' && $matchesCustomer ? [

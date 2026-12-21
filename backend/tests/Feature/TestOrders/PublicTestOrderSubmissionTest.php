@@ -3,10 +3,14 @@
 namespace Tests\Feature\TestOrders;
 
 use App\Models\Customer;
+use App\Models\PublicSubmissionPhotoUpload;
+use App\Models\PublicTestOrderSubmission;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -329,6 +333,114 @@ class PublicTestOrderSubmissionTest extends TestCase
         $this->postJson('/api/public/test-order-submissions', $payload)
             ->assertStatus(422)
             ->assertJsonValidationErrors('samples');
+    }
+
+    public function test_submission_keeps_manufacturer_signature_and_sample_photo_for_review_and_acceptance(): void
+    {
+        Storage::fake('local');
+        $photoId = $this->post('/api/public/test-order-submissions/photos', [
+            'photo' => UploadedFile::fake()->image('lamp.jpg'),
+        ], ['Accept' => 'application/json'])
+            ->assertCreated()
+            ->assertJsonMissingPath('data.path')
+            ->json('data.id');
+        $response = $this->post('/api/public/test-order-submissions', [
+            ...$this->payload([
+                'manufacturer_company' => '星河制造',
+                'manufacturer_address' => '中山市古镇镇制造路 9 号',
+                'samples' => [[
+                    'sample_name' => '路灯',
+                    'photo_ids' => [$photoId],
+                ]],
+            ]),
+            'confirmation_signature' => UploadedFile::fake()->image('signature.png'),
+        ], ['Accept' => 'application/json']);
+
+        $response->assertCreated()
+            ->assertJsonMissingPath('data.signature_url')
+            ->assertJsonMissingPath('data.confirmation_signature_path');
+        $submission = PublicTestOrderSubmission::query()->findOrFail($response->json('data.id'));
+        $this->assertSame('星河制造', $submission->manufacturer_company);
+        $this->assertSame('中山市古镇镇制造路 9 号', $submission->manufacturer_address);
+        Storage::disk('local')->assertExists($submission->confirmation_signature_path);
+        Storage::disk('local')->assertExists($submission->samples[0]['photos'][0]['path']);
+
+        $reviewer = $this->userWithPermissions(['test_orders.read', 'test_orders.create']);
+        Sanctum::actingAs($reviewer);
+        $this->getJson('/api/public-test-order-submissions')
+            ->assertOk()
+            ->assertJsonPath('data.0.manufacturer_company', '星河制造')
+            ->assertJsonPath('data.0.signature_url', "/api/public-test-order-submissions/{$submission->id}/signature")
+            ->assertJsonPath('data.0.samples.0.photos.0.url', "/api/public-test-order-submissions/{$submission->id}/samples/0/photos/0")
+            ->assertJsonMissingPath('data.0.samples.0.photos.0.path');
+        $this->get("/api/public-test-order-submissions/{$submission->id}/signature")->assertOk();
+        $this->get("/api/public-test-order-submissions/{$submission->id}/samples/0/photos/0")->assertOk();
+
+        $this->postJson("/api/public-test-order-submissions/{$submission->id}/accept")
+            ->assertCreated();
+        $this->assertDatabaseHas('test_orders', [
+            'manufacturer_company' => '星河制造',
+            'manufacturer_address' => '中山市古镇镇制造路 9 号',
+        ]);
+    }
+
+    public function test_sample_photos_upload_immediately_and_unsubmitted_files_are_pruned(): void
+    {
+        Storage::fake('local');
+        $this->post('/api/public/test-order-submissions/photos', [
+            'photo' => UploadedFile::fake()->image('big.jpg')->size(10241),
+        ], ['Accept' => 'application/json'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('photo');
+
+        $photoIds = [];
+        foreach (range(1, 11) as $index) {
+            $photoIds[] = $this->post('/api/public/test-order-submissions/photos', [
+                'photo' => UploadedFile::fake()->image("lamp-{$index}.jpg"),
+            ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
+        }
+        $this->post('/api/public/test-order-submissions', $this->payload([
+            'samples' => [[
+                'sample_name' => '路灯',
+                'photo_ids' => $photoIds,
+            ]],
+        ]), ['Accept' => 'application/json'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('samples.0.photo_ids');
+
+        $abandoned = PublicSubmissionPhotoUpload::query()->findOrFail($photoIds[10]);
+        $abandoned->update(['expires_at' => now()->subMinute()]);
+        $this->artisan('public-submissions:prune-photo-uploads')
+            ->assertSuccessful();
+        Storage::disk('local')->assertMissing($abandoned->path);
+        $this->assertDatabaseMissing('public_submission_photo_uploads', ['id' => $abandoned->id]);
+        $this->assertDatabaseHas('public_submission_photo_uploads', [
+            'id' => $photoIds[0],
+            'claimed_at' => null,
+        ]);
+    }
+
+    public function test_public_photo_upload_rejects_scripts_and_strips_appended_payloads(): void
+    {
+        Storage::fake('local');
+        $this->post('/api/public/test-order-submissions/photos', [
+            'photo' => UploadedFile::fake()->createWithContent('shell.php', "<?php echo 'owned';"),
+        ], ['Accept' => 'application/json'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('photo');
+
+        $image = UploadedFile::fake()->image('lamp.jpg');
+        $polyglot = file_get_contents($image->getRealPath())."\n<?php echo 'owned';";
+        $photoId = $this->post('/api/public/test-order-submissions/photos', [
+            'photo' => UploadedFile::fake()->createWithContent('lamp.jpg', $polyglot),
+        ], ['Accept' => 'application/json'])
+            ->assertCreated()
+            ->json('data.id');
+        $stored = Storage::disk('local')->get(PublicSubmissionPhotoUpload::query()->findOrFail($photoId)->path);
+
+        $this->assertIsString($stored);
+        $this->assertStringNotContainsString('<?php', $stored);
+        $this->assertNotFalse(@imagecreatefromstring($stored));
     }
 
     private function customer(): Customer

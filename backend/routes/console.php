@@ -3,6 +3,7 @@
 use App\Models\PdfDocument;
 use App\Models\PdfFile;
 use App\Models\PdfSigningOperation;
+use App\Models\PublicSubmissionPhotoUpload;
 use App\Models\User;
 use App\Services\Authorization\PermissionAccess;
 use App\Services\Pdf\AuthorizeJavaResultRetirementService;
@@ -19,6 +20,7 @@ use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
+use Illuminate\Support\Facades\Storage;
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
@@ -270,3 +272,25 @@ Artisan::command(
         return 0;
     },
 )->purpose('Install or release an audited document-wide PDF evidence hold');
+
+Artisan::command('public-submissions:prune-photo-uploads {--limit=200}', function (): int {
+    $deleted = 0;
+    PublicSubmissionPhotoUpload::query()
+        ->whereNull('claimed_at')
+        ->where('expires_at', '<', now())
+        ->orderBy('expires_at')
+        ->limit((int) $this->option('limit'))
+        ->get()
+        ->each(function (PublicSubmissionPhotoUpload $upload) use (&$deleted): void {
+            Storage::disk('local')->delete($upload->path);
+            $upload->delete();
+            $deleted++;
+        });
+    $this->info("Deleted {$deleted} unsubmitted photo upload(s).");
+
+    return 0;
+})->purpose('Delete sample photos uploaded but never submitted');
+
+Schedule::command('public-submissions:prune-photo-uploads --limit=200')
+    ->hourly()
+    ->withoutOverlapping();

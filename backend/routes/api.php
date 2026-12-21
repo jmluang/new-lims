@@ -70,6 +70,10 @@ Route::match(['get', 'post'], '/device/temp-humidity', [TempHumidityRecordContro
     ->middleware('throttle:device-temp-humidity');
 Route::post('/public/test-order-submissions/customer-lookup', [PublicTestOrderSubmissionController::class, 'lookupCustomer'])
     ->middleware('throttle:public-submission-lookup');
+Route::post('/public/test-order-submissions/photos', [PublicTestOrderSubmissionController::class, 'storePhoto'])
+    ->middleware('throttle:public-submission-photo');
+Route::delete('/public/test-order-submissions/photos/{photo}', [PublicTestOrderSubmissionController::class, 'destroyPhoto'])
+    ->middleware('throttle:public-submission-photo');
 Route::post('/public/test-order-submissions', [PublicTestOrderSubmissionController::class, 'store'])
     ->middleware('throttle:public-submission-store');
 
@@ -171,6 +175,10 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::get('/test-orders/{testOrder}/sample-options', [TestOrderController::class, 'sampleOptions']);
         Route::apiResource('/test-orders', TestOrderController::class);
         Route::get('/public-test-order-submissions', [PublicTestOrderSubmissionReviewController::class, 'index']);
+        Route::get('/public-test-order-submissions/{publicTestOrderSubmission}/signature', [PublicTestOrderSubmissionReviewController::class, 'signature']);
+        Route::get('/public-test-order-submissions/{publicTestOrderSubmission}/samples/{sampleIndex}/photos/{photoIndex}', [PublicTestOrderSubmissionReviewController::class, 'samplePhoto'])
+            ->whereNumber('sampleIndex')
+            ->whereNumber('photoIndex');
         Route::post('/public-test-order-submissions/{publicTestOrderSubmission}/accept', [PublicTestOrderSubmissionReviewController::class, 'accept']);
         Route::post('/public-test-order-submissions/{publicTestOrderSubmission}/reject', [PublicTestOrderSubmissionReviewController::class, 'reject']);
 
